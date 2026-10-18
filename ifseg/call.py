@@ -6,7 +6,6 @@ from typing import Protocol
 
 import numpy as np
 import pandas as pd
-from skimage.filters import threshold_otsu
 
 
 class Caller(Protocol):
@@ -74,38 +73,45 @@ class ControlThreshold(_Threshold):
 
 
 class AutoThreshold(_Threshold):
-    """Per-image split between a dim and a bright population."""
+    """Per-image cutoff from the signal-free cells alone.
+
+    Marker-negative nuclei form a tight peak near zero; positives spread above it,
+    often without a second peak (e.g. Ki67). The cutoff is the lowest peak plus
+    `k` robust widths, the width measured on the peak's lower side, which positive
+    cells cannot reach. Works for any positive fraction, including none.
+    """
     name = "auto"
 
+    def __init__(self, feature: str = "mean", k: float = 3.0):
+        super().__init__(feature)
+        self.k = k
+
     def fit(self, features: pd.DataFrame) -> "AutoThreshold":
-        from sklearn.mixture import GaussianMixture
+        from scipy.signal import find_peaks
+        from scipy.stats import gaussian_kde
 
         x = features[self.feature].to_numpy(dtype=float)
         x = x[np.isfinite(x)]
         if x.size < 10:
             raise ValueError("Too few cells to set an automatic threshold.")
-        shift = min(0.0, x.min()) - 1.0
-        lx = np.log(x - shift).reshape(-1, 1)
-        gm = GaussianMixture(2, random_state=0).fit(lx)
-        one = GaussianMixture(1, random_state=0).fit(lx)
-        means = gm.means_.ravel()
-        sds = np.sqrt(gm.covariances_.ravel())
-        hi = int(np.argmax(means))
-        # Two populations only if they fit clearly better than one (BIC margin) and are well apart.
-        separated = (gm.bic(lx) < one.bic(lx) - 10
-                     and abs(means[0] - means[1]) > 2.0 * sds.mean()
-                     and gm.weights_.min() > 0.01)
-        cut = None
-        if separated:
-            grid = np.linspace(means.min(), means.max(), 2000).reshape(-1, 1)
-            post = gm.predict_proba(grid)[:, hi]
-            above = np.nonzero(post >= 0.5)[0]
-            if above.size:
-                cut = float(grid[above[0], 0])
-        if cut is None:
-            self.warnings.append("No clear dim/bright split in this image; used Otsu's threshold instead.")
-            cut = float(threshold_otsu(lx.ravel()))
-        self.cutoff = float(np.exp(cut) + shift)
+        lo, hi = np.percentile(x, [0.5, 99.5])
+        core = x[(x >= lo) & (x <= hi)]
+        if hi <= lo or np.ptp(core) == 0:
+            self.cutoff = float(hi) + 1.0
+            self.warnings.append("All cells have the same marker intensity; no cells called positive.")
+            return self
+        grid = np.linspace(lo, hi, 1024)
+        dens = gaussian_kde(core)(grid)
+        peaks, _ = find_peaks(dens, prominence=0.05 * dens.max())
+        mode = float(grid[peaks[0]] if len(peaks) else grid[np.argmax(dens)])
+        below = x[x <= mode]
+        width = 1.4826 * float(np.median(mode - below)) if below.size else 0.0
+        if width <= 0:
+            width = _robust_scale(x)
+        if below.size < 0.05 * x.size:
+            self.warnings.append("Very few signal-free cells in this image, so the automatic threshold may "
+                                 "undercount. Use a negative control for reliable calls.")
+        self.cutoff = mode + self.k * width
         return self
 
 

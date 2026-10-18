@@ -148,14 +148,31 @@ def test_control_threshold_from_negative_image(feats, synth):
 def test_auto_threshold(feats, synth):
     a = AutoThreshold("mean").fit(feats)
     assert 60 < a.cutoff < 800
-    assert _called(a.predict(feats)) == synth.positive_ids
+    called = _called(a.predict(feats))
+    assert synth.positive_ids <= called
+    assert len(called - synth.positive_ids) <= 0.01 * len(feats)
     assert a.warnings == []
 
 
-def test_auto_threshold_falls_back_on_one_population():
-    df = pd.DataFrame({"mean": np.random.default_rng(0).normal(100, 5, 500)})
+def test_auto_threshold_all_negative_calls_almost_nothing():
+    df = pd.DataFrame({"mean": np.random.default_rng(0).normal(100, 5, 2000)})
     a = AutoThreshold("mean").fit(df)
-    assert a.cutoff is not None and a.warnings
+    assert a.predict(df)["positive"].mean() < 0.01
+
+
+@pytest.mark.parametrize("pos_frac", [0.05, 0.5, 0.85])
+def test_auto_threshold_continuous_positives(pos_frac):
+    # Ki67-like: tight negative peak at 0, positives spread continuously above it
+    rng = np.random.default_rng(1)
+    n = 4000
+    n_pos = int(n * pos_frac)
+    neg = rng.normal(0, 20, n - n_pos)
+    pos = rng.lognormal(np.log(400), 0.6, n_pos)
+    df = pd.DataFrame({"mean": np.concatenate([neg, pos])})
+    truth = np.r_[np.zeros(n - n_pos, bool), np.ones(n_pos, bool)]
+    called = AutoThreshold("mean").fit(df).predict(df)["positive"].to_numpy()
+    assert abs(called.mean() - pos_frac) < 0.03
+    assert (called == truth).mean() > 0.97
 
 
 def test_scores_rank_uncertainty(feats):

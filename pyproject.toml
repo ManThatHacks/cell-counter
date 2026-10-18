@@ -16,12 +16,13 @@ dependencies = [
     "pydantic>=2",
     "pyyaml",
     "pillow",
+    "zarr>=3",
 ]
 # PyTorch with CUDA is installed separately:
 #   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = ["pytest", "matplotlib"]
 
 [tool.setuptools]
 packages = ["ifseg"]

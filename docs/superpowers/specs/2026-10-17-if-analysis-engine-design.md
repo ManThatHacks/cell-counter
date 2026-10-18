@@ -87,9 +87,13 @@ Implementations in this piece:
 - `FixedThreshold(feature, cutoff)` — positive if feature ≥ cutoff.
 - `ControlThreshold(feature, percentile=99)` — `fit` on cells from images flagged
   as negative controls; cutoff = that percentile; applied to the whole batch.
-- `AutoThreshold(feature)` — per-image two-component Gaussian mixture on
-  log-intensity; cutoff where posteriors cross. Falls back to Otsu if the mixture
-  fit is degenerate (warning recorded).
+- `AutoThreshold(feature, k=3)` — per-image cutoff from the signal-free cells:
+  lowest density peak of the cell intensities plus `k` robust widths, the width
+  measured on the peak's lower side (median absolute deviation). Warns when fewer
+  than 5% of cells sit at or below the peak.
+  *Revised 2026-10-18:* the original two-population mixture failed on real Ki67
+  (ORION-CRC colon), where positives spread continuously above a tight negative
+  peak with no second peak; it gave negative cutoffs and ~100% positive calls.
 
 Score = signed distance from cutoff, scaled to [0, 1] by a logistic, so the app can
 sort “least certain” cells first. Piece 2 adds a trained classifier as another
@@ -171,7 +175,7 @@ Record as warnings in `summary.json` and continue when:
 - fewer than 50 cells are found;
 - more than 1% of marker pixels inside tissue are saturated;
 - running on CPU or in tiled mode;
-- the auto-threshold mixture fit falls back to Otsu.
+- the auto threshold finds very few signal-free cells.
 
 In batch mode, a failed image gets `status: "failed"` with the error message in
 `batch_summary.csv`; the remaining images still run.
