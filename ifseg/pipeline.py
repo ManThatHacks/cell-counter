@@ -19,7 +19,7 @@ from .measure import measure_cells
 from .overlay import save_overlay
 from .segment import restrict_to_tissue, segment_nuclei
 from .settings import Settings
-from .tissue import tissue_area_mm2, tissue_mask
+from .tissue import tissue_area_mm2, tissue_from_nuclei, tissue_mask
 
 IMAGE_SUFFIXES = (".tif", ".tiff")
 
@@ -48,22 +48,31 @@ def measure_image(image_path: str | Path, s: Settings, segmenter=segment_nuclei)
         warnings.append("No pixel size in the file; areas are in pixels and densities per mm² are omitted. "
                         "Set pixel_size_um to fix this.")
 
-    tissue = tissue_mask(img.dapi, img.pixel_size_um, s.tissue.blur_sigma_px,
-                         s.tissue.min_object_area_um2, s.tissue.fill_holes)
-    if not tissue.any():
-        raise AnalysisError(f"No tissue found in '{img.name}'. Check that the DAPI channel is correct "
-                            "and the image is not blank.")
-
-    sat = img.marker[tissue] >= img.marker_dtype_max
-    if sat.mean() > 0.01:
-        warnings.append(f"{sat.mean():.1%} of marker pixels in tissue are saturated; bright cells may be "
-                        "underestimated. Lower the exposure next time.")
+    no_tissue = AnalysisError(f"No tissue found in '{img.name}'. Check that the DAPI channel is correct "
+                              "and the image is not blank.")
+    if np.ptp(img.dapi) == 0:
+        raise no_tissue
+    t = s.tissue
+    if t.method == "intensity":
+        tissue = tissue_mask(img.dapi, img.pixel_size_um, t.blur_sigma_px, t.min_object_area_um2, t.fill_holes)
+        if not tissue.any():
+            raise no_tissue
 
     seg = s.segmentation
     labels, seg_warn = segmenter(img.dapi, model=seg.model, diameter_px=seg.diameter_px,
                                  use_gpu=seg.use_gpu, tile_on_oom=seg.tile_on_oom)
     warnings += seg_warn
+    if t.method == "nuclei":
+        tissue = tissue_from_nuclei(labels, img.pixel_size_um, t.gap_um, t.margin_um,
+                                    t.min_object_area_um2, t.fill_holes)
+        if not tissue.any():
+            raise no_tissue
     labels = restrict_to_tissue(labels, tissue)
+
+    sat = img.marker[tissue] >= img.marker_dtype_max
+    if sat.mean() > 0.01:
+        warnings.append(f"{sat.mean():.1%} of marker pixels in tissue are saturated; bright cells may be "
+                        "underestimated. Lower the exposure next time.")
     n = int(labels.max())
     if n < 50:
         warnings.append(f"Only {n} cells found; check the image and the DAPI channel.")

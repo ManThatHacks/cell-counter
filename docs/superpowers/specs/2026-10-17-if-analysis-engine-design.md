@@ -66,8 +66,8 @@ Modules, run in sequence, each testable alone:
 | Module | Purpose | Input → Output |
 |---|---|---|
 | `io.py` | Load TIFF, select channels by name or index, read pixel size (µm/px) | path, settings → DAPI array, marker array, pixel size, channel names |
-| `tissue.py` | Tissue mask from DAPI: Gaussian blur → Otsu threshold → fill holes → drop objects below min area | DAPI → boolean mask |
 | `segment.py` | Cellpose-SAM nuclei on DAPI (GPU, tiled fallback); drop nuclei whose centroid is outside the tissue mask | DAPI, mask → label image (int32, 0 = background) |
+| `tissue.py` | Tissue mask. Default `nuclei`: join nuclei closer than `gap_um` (30), add a `margin_um` (5) rim, fill holes, drop specks below min area. Option `intensity`: blur DAPI → Otsu → fill holes. *Revised 2026-10-18:* Otsu dropped sparse stroma on ORION-CRC (1,737 real cells excluded in one field), because it always splits a field in two even when it is all tissue. | nuclei labels (or DAPI) → boolean mask |
 | `compartments.py` | Build measurement regions per cell: `nucleus` (the label), `cytoplasm` (ring from expanding labels by N px, minus nucleus), `membrane` (outermost `membrane_ring_px` of that `cytoplasm_ring_px` expansion) | labels, compartment, ring widths → compartment label image |
 | `measure.py` | Per-cell features on the marker channel, with local background subtracted | compartment labels, marker, pixel size → feature table |
 | `call.py` | Positive/negative decision behind a `Caller` interface | feature table → call + score columns |
@@ -109,7 +109,10 @@ compartment: nucleus        # nucleus | cytoplasm | membrane
 cytoplasm_ring_px: 6
 membrane_ring_px: 2
 tissue:
-  blur_sigma_px: 4
+  method: nuclei            # nuclei | intensity
+  gap_um: 30
+  margin_um: 5
+  blur_sigma_px: 4          # intensity method only
   min_object_area_um2: 5000
   fill_holes: true
 segmentation:

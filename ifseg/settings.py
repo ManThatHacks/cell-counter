@@ -12,7 +12,10 @@ Channel = int | str
 
 
 class TissueSettings(BaseModel):
-    blur_sigma_px: float = 4.0
+    method: Literal["nuclei", "intensity"] = "nuclei"
+    gap_um: float = 30.0          # nuclei method: join nuclei closer than this
+    margin_um: float = 5.0        # nuclei method: rim added around the outermost nuclei
+    blur_sigma_px: float = 4.0    # intensity method
     min_object_area_um2: float = 5000.0
     fill_holes: bool = True
 
