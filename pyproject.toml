@@ -17,15 +17,22 @@ dependencies = [
     "pyyaml",
     "pillow",
     "zarr>=3",
+    "fastapi",
+    "uvicorn[standard]",
+    "python-multipart",
+    "joblib",
 ]
 # PyTorch with CUDA is installed separately:
 #   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
 
 [project.optional-dependencies]
-dev = ["pytest", "matplotlib"]
+dev = ["pytest", "matplotlib", "httpx"]
 
 [tool.setuptools]
-packages = ["ifseg"]
+packages = ["ifseg", "ifseg.app"]
+
+[tool.setuptools.package-data]
+"ifseg.app" = ["static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

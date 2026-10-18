@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import tifffile
 
-ACTIONS = {"set_positive", "set_negative", "remove"}
+ACTIONS = {"set_positive", "set_negative", "remove", "clear"}  # clear = undo any override
 
 
 def labels_hash(labels: np.ndarray) -> str:
@@ -54,7 +54,7 @@ def apply_corrections(results_dir: str | Path) -> pd.DataFrame:
             latest[int(c["cell_id"])] = c["action"]
     removed = [cid for cid, a in latest.items() if a == "remove"]
     for cid, a in latest.items():
-        if cid in cells.index and a != "remove":
+        if cid in cells.index and a in ("set_positive", "set_negative"):
             cells.loc[cid, "positive"] = a == "set_positive"
             cells.loc[cid, "corrected"] = True
     cells = cells.drop(index=[c for c in removed if c in cells.index])

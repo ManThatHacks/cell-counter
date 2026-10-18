@@ -80,7 +80,7 @@ def measure_image(image_path: str | Path, s: Settings, segmenter=segment_nuclei)
     comp = compartment_labels(labels, s.compartment, s.cytoplasm_ring_px, s.membrane_ring_px)
     reach = 0 if s.compartment == "nucleus" else s.cytoplasm_ring_px
     cells, m_warn = measure_cells(labels, comp, img.marker, tissue, img.pixel_size_um,
-                                  s.measure.background, s.measure.background_ring_px, reach)
+                                  s.measure.background, s.measure.background_ring_px, reach, dapi=img.dapi)
     warnings += m_warn
     return Measured(img.name, img.dapi, img.marker, tissue, labels, cells, img.pixel_size_um, warnings)
 

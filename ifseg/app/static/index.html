@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cell Counter</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <h1>Cell Counter</h1>
+  <span id="modelBadge" class="badge" hidden></span>
+  <div class="spacer"></div>
+  <a class="btn ghost" href="/api/export.csv" id="exportAll">Download results (CSV)</a>
+</header>
+
+<main>
+  <aside id="left">
+    <section>
+      <label class="btn primary block" for="fileInput">+ Add images</label>
+      <input id="fileInput" type="file" accept=".tif,.tiff" multiple hidden>
+      <p class="hint">Multichannel TIFF files with a nuclear stain (DAPI/Hoechst) and one marker.</p>
+    </section>
+
+    <section id="settingsBox">
+      <h2>Channels</h2>
+      <label>Nuclear stain <select id="dapiSel"></select></label>
+      <label>Marker <select id="markerSel"></select></label>
+      <label>Measure the marker in
+        <select id="compSel">
+          <option value="nucleus">the nucleus</option>
+          <option value="cytoplasm">the cytoplasm</option>
+          <option value="membrane">the cell membrane</option>
+        </select>
+      </label>
+      <button id="reanalyze" class="btn block" hidden>Re-analyze with these settings</button>
+    </section>
+
+    <section class="grow">
+      <h2>Images</h2>
+      <ul id="imageList"></ul>
+      <p id="emptyList" class="hint">No images yet.</p>
+    </section>
+  </aside>
+
+  <section id="viewerWrap">
+    <canvas id="viewer"></canvas>
+    <div id="viewerEmpty">Add images on the left to get started.</div>
+    <div id="toolbar" hidden>
+      <button class="tbtn on" data-layer="dapi" title="Nuclear stain (D)">Nuclei</button>
+      <button class="tbtn on" data-layer="marker" title="Marker (M)">Marker</button>
+      <button class="tbtn on" data-layer="outlines" title="Outlines (O)">Outlines</button>
+      <span class="sep"></span>
+      <button class="tbtn" id="undoBtn" title="Undo last change (Z)">Undo</button>
+      <button class="tbtn" id="fitBtn" title="Fit image (F)">Fit</button>
+    </div>
+    <div id="hoverInfo" hidden></div>
+    <div id="legend" hidden>
+      <span><i class="sw pos"></i>positive</span>
+      <span><i class="sw neg"></i>negative</span>
+      <span><i class="sw fix"></i>changed by you</span>
+      <span class="muted">Click a cell to switch it.</span>
+    </div>
+  </section>
+
+  <aside id="right" hidden>
+    <section>
+      <h2 id="imgTitle"></h2>
+      <div class="stats">
+        <div><b id="statPct">–</b><span>positive</span></div>
+        <div><b id="statPos">–</b><span>positive cells</span></div>
+        <div><b id="statN">–</b><span>cells</span></div>
+        <div><b id="statDens">–</b><span>positive / mm²</span></div>
+      </div>
+      <p id="statFix" class="hint"></p>
+    </section>
+
+    <section id="thresholdBox">
+      <h2 id="sliderTitle">Positive if brighter than</h2>
+      <div id="featureRow">
+        <select id="featureSel">
+          <option value="mean">average brightness of the cell</option>
+          <option value="p90">brightest spots in the cell</option>
+        </select>
+      </div>
+      <canvas id="hist" width="300" height="110"></canvas>
+      <input id="slider" type="range" min="0" max="1000" step="1">
+      <div class="sliderLabels"><span id="sliderLo"></span><span id="sliderVal"></span><span id="sliderHi"></span></div>
+      <button id="resetAuto" class="btn small">Back to automatic</button>
+      <p id="sliderHint" class="hint"></p>
+    </section>
+
+    <section>
+      <button id="approveBtn" class="btn block">Done reviewing this image</button>
+      <p class="hint">Reviewed images teach the app. Mark an image done once its calls look right.</p>
+    </section>
+
+    <section id="learnBox">
+      <h2>Learning</h2>
+      <p id="learnStatus" class="hint"></p>
+      <button id="learnBtn" class="btn primary block">Learn from my reviews</button>
+      <label id="useModelRow" class="check" hidden><input type="checkbox" id="useModel"> Use the learned model</label>
+      <div id="scorecard" hidden></div>
+    </section>
+
+    <section>
+      <a id="exportCells" class="btn ghost block" href="#">Download this image's cells (CSV)</a>
+    </section>
+  </aside>
+</main>
+
+<div id="toast" hidden></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

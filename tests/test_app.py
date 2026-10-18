@@ -1,0 +1,93 @@
+"""Web app API, end to end, with Cellpose replaced by ground truth."""
+import importlib
+import time
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from synth import make_synth, oracle_segmenter, write_ome
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("IFSEG_WORKSPACE", str(tmp_path / "ws"))
+    import ifseg.app.server as server
+    server = importlib.reload(server)
+    synths = {}
+    real_analyze = server.analyze
+
+    def fake_analyze(path, settings, out_root):
+        s = synths[path.name]
+        return real_analyze(path, settings, out_root, segmenter=oracle_segmenter(s.labels))
+
+    monkeypatch.setattr(server, "analyze", fake_analyze)
+    return TestClient(server.app), synths, tmp_path
+
+
+def _wait_ready(c, n):
+    for _ in range(200):
+        st = c.get("/api/state").json()
+        if sum(i["status"] in ("ready", "failed") for i in st["images"]) == n:
+            return st
+        time.sleep(0.05)
+    raise AssertionError(st)
+
+
+def test_full_flow(client):
+    c, synths, tmp = client
+    s = make_synth(seed=5)
+    p = write_ome(tmp / "slide1.ome.tif", s)
+    synths["slide1.ome.tif"] = s
+    r = c.post("/api/upload", files=[("files", ("slide1.ome.tif", p.read_bytes(), "image/tiff"))])
+    assert r.json()["saved"] == ["slide1"]
+
+    ch = c.get("/api/channels").json()["channels"]
+    assert [x["name"] for x in ch] == ["DAPI", "Ki67"]
+    c.put("/api/settings", json={"dapi_channel": "DAPI", "marker_channel": "Ki67", "compartment": "nucleus"})
+    c.post("/api/analyze", json={})
+    st = _wait_ready(c, 1)
+    assert st["images"][0]["status"] == "ready", st
+
+    cells = c.get("/api/images/slide1/cells").json()
+    assert len(cells["cell_id"]) == s.labels.max()
+    assert cells["source"] == "engine" and cells["shape"] == list(s.labels.shape)
+    assert cells["pixel_size_um"] == pytest.approx(0.5)
+
+    # label image round-trips through the RGB packing
+    from io import BytesIO
+    from PIL import Image
+    rgb = np.asarray(Image.open(BytesIO(c.get("/api/images/slide1/labels.png").content))).astype(np.int64)
+    ids = rgb[..., 0] + 256 * rgb[..., 1] + 65536 * rgb[..., 2]
+    assert np.array_equal(ids, s.labels)
+    assert c.get("/api/images/slide1/view/marker.png").status_code == 200
+
+    # threshold, flip, approve
+    r = c.post("/api/images/slide1/threshold", json={"feature": "mean", "cutoff": 1e9}).json()
+    assert r["summary"]["n_positive"] == 0
+    r = c.post("/api/images/slide1/flip", json={"cell_id": 7, "positive": True}).json()
+    assert r["summary"]["n_positive"] == 1 and r["summary"]["n_corrected"] == 1
+    c.post("/api/images/slide1/flip", json={"cell_id": 7, "positive": None})
+    c.post("/api/images/slide1/threshold", json={"feature": "mean", "cutoff": None})
+    c.post("/api/images/slide1/approve", json={"approved": True})
+    assert c.get("/api/state").json()["images"][0]["approved"]
+
+    r = c.post("/api/learn")
+    assert r.status_code == 200, r.text
+    assert "scorecard" in r.json()
+
+    csv = c.get("/api/export.csv").text
+    assert csv.splitlines()[0].startswith("image,cells,positive,percent_positive")
+    assert c.get("/api/images/slide1/cells.csv").status_code == 200
+
+
+def test_bad_upload_rejected(client):
+    c, _, _ = client
+    r = c.post("/api/upload", files=[("files", ("notes.txt", b"hi", "text/plain"))])
+    assert r.status_code == 400 and "not a TIFF" in r.json()["detail"]
+
+
+def test_learn_without_reviews_explains(client):
+    c, _, _ = client
+    r = c.post("/api/learn")
+    assert r.status_code == 400 and "Done reviewing" in r.json()["detail"]

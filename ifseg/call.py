@@ -87,32 +87,45 @@ class AutoThreshold(_Threshold):
         self.k = k
 
     def fit(self, features: pd.DataFrame) -> "AutoThreshold":
-        from scipy.signal import find_peaks
-        from scipy.stats import gaussian_kde
-
         x = features[self.feature].to_numpy(dtype=float)
         x = x[np.isfinite(x)]
         if x.size < 10:
             raise ValueError("Too few cells to set an automatic threshold.")
-        lo, hi = np.percentile(x, [0.5, 99.5])
-        core = x[(x >= lo) & (x <= hi)]
-        if hi <= lo or np.ptp(core) == 0:
-            self.cutoff = float(hi) + 1.0
+        mode, width, frac_below = negative_peak(x)
+        if width == 0:
+            self.cutoff = float(np.max(x)) + 1.0
             self.warnings.append("All cells have the same marker intensity; no cells called positive.")
             return self
-        grid = np.linspace(lo, hi, 1024)
-        dens = gaussian_kde(core)(grid)
-        peaks, _ = find_peaks(dens, prominence=0.05 * dens.max())
-        mode = float(grid[peaks[0]] if len(peaks) else grid[np.argmax(dens)])
-        below = x[x <= mode]
-        width = 1.4826 * float(np.median(mode - below)) if below.size else 0.0
-        if width <= 0:
-            width = _robust_scale(x)
-        if below.size < 0.05 * x.size:
+        if frac_below < 0.05:
             self.warnings.append("Very few signal-free cells in this image, so the automatic threshold may "
                                  "undercount. Use a negative control for reliable calls.")
         self.cutoff = mode + self.k * width
         return self
+
+
+def negative_peak(x: np.ndarray) -> tuple[float, float, float]:
+    """(position, robust width, fraction of cells at or below) of the signal-free peak.
+
+    The width is measured on the peak's lower side, which positive cells cannot reach.
+    Width 0 means the values carry no spread to measure.
+    """
+    from scipy.signal import find_peaks
+    from scipy.stats import gaussian_kde
+
+    x = x[np.isfinite(x)]
+    lo, hi = np.percentile(x, [0.5, 99.5])
+    core = x[(x >= lo) & (x <= hi)]
+    if hi <= lo or np.ptp(core) == 0:
+        return float(np.median(x)), 0.0, 1.0
+    grid = np.linspace(lo, hi, 1024)
+    dens = gaussian_kde(core)(grid)
+    peaks, _ = find_peaks(dens, prominence=0.05 * dens.max())
+    mode = float(grid[peaks[0]] if len(peaks) else grid[np.argmax(dens)])
+    below = x[x <= mode]
+    width = 1.4826 * float(np.median(mode - below)) if below.size else 0.0
+    if width <= 0:
+        width = _robust_scale(x)
+    return mode, width, below.size / x.size
 
 
 def make_caller(method: str, feature: str, percentile: float = 99.0, cutoff: float | None = None):

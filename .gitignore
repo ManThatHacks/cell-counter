@@ -5,3 +5,5 @@ data/
 *.pyc
 *.egg-info/
 .pytest_cache/
+workspace*/
+results/
