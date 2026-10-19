@@ -173,6 +173,8 @@ def channels():
         if not names:
             names, _ = _imagej_metadata(t)
         n = _to_channels_first(np.zeros(t.series[0].shape, np.uint8), t.series[0].axes).shape[0]
+        if not any(names) and t.pages[0].photometric.name == "RGB" and n == 3:
+            names = ["Red", "Green", "Blue"]  # merged colour image: name channels by colour
     names = (names + [""] * n)[:n]
     return {"channels": [{"index": i, "name": nm or f"Channel {i + 1}"} for i, nm in enumerate(names)]}
 
@@ -187,8 +189,7 @@ class SettingsIn(BaseModel):
 def put_settings(body: SettingsIn):
     s = WS.settings()
     s.dapi_channel, s.marker_channel, s.compartment = body.dapi_channel, body.marker_channel, body.compartment
-    s.call.method = "auto"
-    s.save(WS.settings_path)
+    s.save(WS.settings_path)  # keeps the workspace's calling rule (method, feature, cutoff)
     return state()
 
 
@@ -234,7 +235,10 @@ def view(name: str, which: str):
         except ImageLoadError as e:
             raise HTTPException(400, str(e)) from e
         a = img.dapi if which == "dapi" else img.marker
-        lo, hi = np.percentile(a, [0.5, 99.8])
+        if img.marker_dtype_max == 255:
+            lo, hi = 0.0, 255.0  # 8-bit: show values as stored, no stretch
+        else:
+            lo, hi = np.percentile(a, [0.5, 99.8])
         cache.write_bytes(_png((np.clip((a - lo) / (hi - lo + 1e-9), 0, 1) * 255).astype(np.uint8)))
     return Response(cache.read_bytes(), media_type="image/png", headers={"Cache-Control": "no-cache"})
 
@@ -273,13 +277,23 @@ def cells(name: str):
         "score": c["score"].round(4).tolist(),
         "mean": c["mean"].round(2).fillna(-1e9).tolist(),
         "p90": c["p90"].round(2).fillna(-1e9).tolist(),
+        "contrast_p90": (c["contrast_p90"] if "contrast_p90" in c else c["p90"] * 0).round(2).fillna(-1e9).tolist(),
         "source": c["source"].iloc[0] if len(c) else "engine",
         "auto": {"feature": eng["call_feature"], "cutoff": eng["cutoff"]},
         "threshold": rev.get("threshold"),
         "approved": bool(rev.get("approved")),
         "marker": str(s.marker_channel),
+        "marker_color": _marker_color(name, s.marker_channel),
         "summary": WS.summary(name),
     }
+
+
+def _marker_color(name: str, marker_channel) -> str:
+    """'red' when the marker is the red channel of a merged RGB file, so it looks like the original."""
+    with tifffile.TiffFile(WS.file_for(name)) as t:
+        if t.pages[0].photometric.name == "RGB" and str(marker_channel) in ("0", "Red"):
+            return "red"
+    return "green"
 
 
 def _pixel_size(name: str) -> float | None:

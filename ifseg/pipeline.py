@@ -41,6 +41,21 @@ class Measured:
     warnings: list[str] = field(default_factory=list)
 
 
+def unimaged_area(dapi: np.ndarray, marker: np.ndarray, pixel_size_um: float | None,
+                  min_area_um2: float = 1000.0) -> np.ndarray | None:
+    """Large regions that are exactly zero in both channels: padding around a stitched image."""
+    from scipy import ndimage as ndi
+
+    zero = (dapi == 0) & (marker == 0)
+    if not zero.any():
+        return None
+    lab, n = ndi.label(zero)
+    sizes = np.bincount(lab.ravel()) * (pixel_size_um or 1.0) ** 2
+    keep = sizes >= min_area_um2
+    keep[0] = False
+    return keep[lab] if keep.any() else None
+
+
 def measure_image(image_path: str | Path, s: Settings, segmenter=segment_nuclei) -> Measured:
     img = load_image(image_path, s.dapi_channel, s.marker_channel, s.pixel_size_um)
     warnings: list[str] = list(img.warnings)
@@ -80,7 +95,10 @@ def measure_image(image_path: str | Path, s: Settings, segmenter=segment_nuclei)
     comp = compartment_labels(labels, s.compartment, s.cytoplasm_ring_px, s.membrane_ring_px)
     reach = 0 if s.compartment == "nucleus" else s.cytoplasm_ring_px
     cells, m_warn = measure_cells(labels, comp, img.marker, tissue, img.pixel_size_um,
-                                  s.measure.background, s.measure.background_ring_px, reach, dapi=img.dapi)
+                                  s.measure.background, s.measure.background_ring_px, reach, dapi=img.dapi,
+                                  unimaged=unimaged_area(img.dapi, img.marker, img.pixel_size_um),
+                                  edge_exclusion_um=s.measure.edge_exclusion_um,
+                                  neighbourhood_um=s.measure.neighbourhood_um)
     warnings += m_warn
     return Measured(img.name, img.dapi, img.marker, tissue, labels, cells, img.pixel_size_um, warnings)
 

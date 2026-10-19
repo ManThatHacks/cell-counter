@@ -49,6 +49,11 @@ def image_features(cells: pd.DataFrame) -> pd.DataFrame:
     f["log_area"] = np.log(cells["area_um2"].clip(lower=1e-3))
     dapi = cells["dapi_mean"]
     f["dapi"] = dapi / np.nanmedian(dapi) if dapi.notna().any() else 1.0
+    # contrast with the neighbourhood, share of the cell that stands out, distance to unimaged edge
+    for c in ("contrast_mean", "contrast_p90"):
+        f[c] = cells[c] / width if c in cells else 0.0
+    f["coverage"] = cells["coverage"] if "coverage" in cells else 0.0
+    f["log_edge_dist"] = np.log1p(cells["edge_dist_um"].clip(lower=0)) if "edge_dist_um" in cells else np.log1p(1000.0)
     return f.astype(float)
 
 

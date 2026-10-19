@@ -198,9 +198,14 @@ function setupImage(C, dapi, marker, lab) {
 function buildComposite() {
   const { W, H, dapi, marker, composite } = S.img;
   const im = new ImageData(W, H), d = im.data, L = S.layers;
+  const gain = Math.pow(2, +$("gainMarker").value);  // display only
+  const lut = new Uint8ClampedArray(256);
+  for (let v = 0; v < 256; v++) lut[v] = L.marker ? v * gain : 0;
+  // marker in red if the file stores it in red (merged RGB), otherwise green
+  const mc = S.C && S.C.marker_color === "red" ? 0 : 1;
   for (let i = 0, j = 0; i < W * H; i++, j += 4) {
-    d[j] = 0;
-    d[j + 1] = L.marker ? marker[i] : 0;
+    d[j] = 0; d[j + 1] = 0;
+    d[j + mc] = lut[marker[i]];
     d[j + 2] = L.dapi ? Math.round(dapi[i] * 0.85) : 0;
     d[j + 3] = 255;
   }
@@ -521,6 +526,10 @@ function toggleLayer(layer) {
 }
 document.querySelectorAll(".tbtn[data-layer]").forEach((b) => b.addEventListener("click", () => toggleLayer(b.dataset.layer)));
 $("undoBtn").addEventListener("click", undo);
+$("gainMarker").addEventListener("input", (e) => {
+  $("gainVal").textContent = `${Math.pow(2, +e.target.value).toFixed(1).replace(/\.0$/, "")}×`;
+  if (S.img) { buildComposite(); render(); }
+});
 $("fitBtn").addEventListener("click", () => S.img && fitView());
 document.addEventListener("keydown", (e) => {
   if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT" || !S.img) return;

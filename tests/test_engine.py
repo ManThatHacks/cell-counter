@@ -305,3 +305,31 @@ def test_rerun_remaps_existing_corrections(tmp_path, synth):
     final = apply_corrections(out).set_index("cell_id")
     new_id = int(np.unique(shifted[synth.labels == cid])[0])
     assert final.loc[new_id, "corrected"] and not final.loc[new_id, "positive"]
+
+
+def test_contrast_separates_compact_cell_from_haze_and_stitch_edge():
+    from skimage.draw import disk
+    px = 0.3225
+    H, W = 600, 900
+    lab = np.zeros((H, W), np.int32)
+    centres = {"compact": (300, 150), "haze": (300, 450), "edge": (300, 852), "plain": (150, 300)}
+    for k, (y, x) in enumerate(centres.values(), 1):
+        lab[disk((y, x), 12, shape=lab.shape)] = k
+    marker = np.full((H, W), 20.0)
+    marker[disk(centres["compact"], 12)] += 150                        # compact bright cell
+    yy, xx = np.mgrid[:H, :W]
+    marker += 60 * np.exp(-((yy - 300) ** 2 + (xx - 450) ** 2) / (2 * 120 ** 2))  # broad haze
+    unimaged = np.zeros((H, W), bool)
+    unimaged[:, 860:] = True                                             # stitched black padding
+    marker[:, 855:860] += 200                                            # bright line, overlaps the edge cell
+    marker[unimaged] = 0
+    tissue = ~unimaged
+    df, _ = measure_cells(lab, lab, marker, tissue, px, unimaged=unimaged,
+                          edge_exclusion_um=2.0, neighbourhood_um=10.0)
+    d = df.set_index("cell_id")["contrast_p90"]
+    compact, haze, edge, plain = d.loc[1], d.loc[2], d.loc[3], d.loc[4]
+    assert compact > 80
+    assert abs(haze) < 15 and abs(plain) < 15
+    assert edge < 30                     # the bright line is excluded from measurement
+    assert df.set_index("cell_id").loc[3, "edge_dist_um"] < 10
+    assert df.set_index("cell_id").loc[1, "edge_dist_um"] > 100

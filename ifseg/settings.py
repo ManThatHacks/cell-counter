@@ -30,11 +30,13 @@ class SegmentationSettings(BaseModel):
 class MeasureSettings(BaseModel):
     background: Literal["local_ring", "tissue_median", "none"] = "local_ring"
     background_ring_px: int = 10
+    edge_exclusion_um: float = 2.0     # ignore marker this close to unimaged (black) areas
+    neighbourhood_um: float = 10.0     # scale of the neighbourhood level for contrast
 
 
 class CallSettings(BaseModel):
     method: Literal["control", "auto", "fixed"] = "control"
-    feature: Literal["mean", "median", "p90", "integrated"] = "mean"
+    feature: Literal["mean", "median", "p90", "integrated", "contrast_mean", "contrast_p90"] = "mean"
     percentile: float = 99.0
     cutoff: float | None = None
 

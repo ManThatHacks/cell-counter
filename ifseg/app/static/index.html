@@ -51,6 +51,10 @@
       <button class="tbtn on" data-layer="marker" title="Marker (M)">Marker</button>
       <button class="tbtn on" data-layer="outlines" title="Outlines (O)">Outlines</button>
       <span class="sep"></span>
+      <label class="tlabel" title="Display only: does not change the analysis">Marker brightness
+        <input id="gainMarker" type="range" min="0" max="3" step="0.05" value="0"></label>
+      <span id="gainVal" class="tlabel">1×</span>
+      <span class="sep"></span>
       <button class="tbtn" id="undoBtn" title="Undo last change (Z)">Undo</button>
       <button class="tbtn" id="fitBtn" title="Fit image (F)">Fit</button>
     </div>
@@ -81,6 +85,7 @@
         <select id="featureSel">
           <option value="mean">average brightness of the cell</option>
           <option value="p90">brightest spots in the cell</option>
+          <option value="contrast_p90">how much the cell stands out from its surroundings</option>
         </select>
       </div>
       <canvas id="hist" width="300" height="110"></canvas>
