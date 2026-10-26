@@ -152,6 +152,9 @@ async function selectImage(name) {
     ]);
     if (S.sel !== name) return;
     setupImage(C, dapi, marker, lab);
+    // sharp outlines arrive a moment later; the pixel outlines show until then
+    loadContours(name).then((K) => { if (S.sel === name && S.img) { S.img.contours = K; render(); } })
+      .catch(() => {});
   } catch (e) { toast(`Could not open ${name}: ${e.message}`, true); }
 }
 
@@ -237,11 +240,13 @@ function render() {
   if (!S.img) return;
   const { scale, ox, oy } = S.view;
   ctx.setTransform(scale * dpr, 0, 0, scale * dpr, ox * dpr, oy * dpr);
-  ctx.imageSmoothingEnabled = scale < 1;
+  // blend neighbouring pixels like microscope software, at every zoom level
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
   ctx.drawImage(S.img.composite, 0, 0);
   if (S.layers.outlines) {
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(S.img.overlay, 0, 0);
+    if (S.img.contours && scale >= 0.9) drawVectorOutlines(w, h);
+    else { ctx.imageSmoothingEnabled = false; ctx.drawImage(S.img.overlay, 0, 0); }
     // a dot on every cell the user changed
     ctx.fillStyle = COLORS.fix;
     const r = Math.max(2.5 / scale, 1.5);
@@ -251,6 +256,47 @@ function render() {
     });
   }
 }
+// sharp outlines when zoomed in: draw each visible cell's traced outline as a line
+function drawVectorOutlines(w, h) {
+  const { scale, ox, oy } = S.view, K = S.img.contours, C = S.C;
+  const x0 = -ox / scale, y0 = -oy / scale, x1 = (w - ox) / scale, y1 = (h - oy) / scale;
+  const pos = new Path2D(), neg = new Path2D();
+  for (let k = 0; k < K.n; k++) {
+    if (K.maxx[k] < x0 || K.minx[k] > x1 || K.maxy[k] < y0 || K.miny[k] > y1) continue;
+    const i = K.idx[k]; if (i < 0) continue;
+    const p = C.positive[i] ? pos : neg;
+    const s = K.start[k], e = K.start[k + 1];
+    p.moveTo(K.xy[2 * s] + 0.5, K.xy[2 * s + 1] + 0.5);
+    for (let j = s + 1; j < e; j++) p.lineTo(K.xy[2 * j] + 0.5, K.xy[2 * j + 1] + 0.5);
+    p.closePath();
+  }
+  ctx.lineJoin = "round";
+  ctx.lineWidth = 1.4 / scale;
+  ctx.strokeStyle = `rgba(${COLORS.neg.slice(0, 3).join(",")},0.8)`; ctx.stroke(neg);
+  ctx.lineWidth = 2 / scale;
+  ctx.strokeStyle = `rgb(${COLORS.pos.slice(0, 3).join(",")})`; ctx.stroke(pos);
+}
+
+async function loadContours(name) {
+  const buf = await (await fetch(`/api/images/${encodeURIComponent(name)}/contours.bin`, { cache: "no-store" })).arrayBuffer();
+  const n = new Uint32Array(buf, 0, 1)[0];
+  const ids = new Int32Array(buf, 4, n);
+  const start = new Uint32Array(buf, 4 + 4 * n, n + 1);
+  const xy = new Uint16Array(buf, 4 + 4 * n + 4 * (n + 1), 2 * start[n]);
+  const minx = new Float32Array(n), miny = new Float32Array(n), maxx = new Float32Array(n), maxy = new Float32Array(n);
+  const idx = new Int32Array(n);
+  for (let k = 0; k < n; k++) {
+    let a = Infinity, b = Infinity, c = -Infinity, d = -Infinity;
+    for (let j = start[k]; j < start[k + 1]; j++) {
+      const x = xy[2 * j], y = xy[2 * j + 1];
+      if (x < a) a = x; if (x > c) c = x; if (y < b) b = y; if (y > d) d = y;
+    }
+    minx[k] = a; miny[k] = b; maxx[k] = c + 1; maxy[k] = d + 1;
+    idx[k] = ids[k] < S.img.idx.length ? S.img.idx[ids[k]] : -1;
+  }
+  return { n, start, xy, minx, miny, maxx, maxy, idx };
+}
+
 function fitView() {
   const w = canvas.clientWidth, h = canvas.clientHeight, { W, H } = S.img;
   const scale = Math.min(w / W, h / H) * 0.96;

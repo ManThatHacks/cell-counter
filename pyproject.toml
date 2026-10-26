@@ -21,6 +21,7 @@ dependencies = [
     "uvicorn[standard]",
     "python-multipart",
     "joblib",
+    "opencv-python-headless",
 ]
 # PyTorch with CUDA is installed separately:
 #   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128

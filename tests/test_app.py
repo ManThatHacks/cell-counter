@@ -62,6 +62,18 @@ def test_full_flow(client):
     assert np.array_equal(ids, s.labels)
     assert c.get("/api/images/slide1/view/marker.png").status_code == 200
 
+    # traced outlines: one per cell, points inside the image, around the right cell
+    buf = c.get("/api/images/slide1/contours.bin").content
+    n = int(np.frombuffer(buf, "<u4", 1)[0])
+    ids = np.frombuffer(buf, "<i4", n, 4)
+    start = np.frombuffer(buf, "<u4", n + 1, 4 + 4 * n)
+    xy = np.frombuffer(buf, "<u2", 2 * int(start[-1]), 4 + 4 * n + 4 * (n + 1)).reshape(-1, 2)
+    assert n == s.labels.max() and set(ids) == set(range(1, n + 1))
+    assert xy[:, 0].max() < s.labels.shape[1] and xy[:, 1].max() < s.labels.shape[0]
+    k = 0
+    pts = xy[start[k]:start[k + 1]]
+    assert (s.labels[pts[:, 1], pts[:, 0]] == ids[k]).mean() > 0.9
+
     # threshold, flip, approve
     r = c.post("/api/images/slide1/threshold", json={"feature": "mean", "cutoff": 1e9}).json()
     assert r["summary"]["n_positive"] == 0

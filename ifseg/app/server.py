@@ -100,7 +100,7 @@ class Workspace:
             name = self.q.get()
             self.jobs[name] = {"status": "running"}
             try:
-                for f in ("view_dapi.png", "view_marker.png", "labels_rgb.png"):
+                for f in ("view_dapi.png", "view_marker.png", "labels_rgb.png", "contours.bin"):
                     (self.results(name) / f).unlink(missing_ok=True)
                 analyze(self.file_for(name), self.settings(), self.root / "results")
                 self.jobs[name] = {"status": "done"}
@@ -252,6 +252,38 @@ def labels_png(name: str):
         rgb = np.stack([lab & 255, (lab >> 8) & 255, (lab >> 16) & 255], -1).astype(np.uint8)
         cache.write_bytes(_png(rgb))
     return Response(cache.read_bytes(), media_type="image/png", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/api/images/{name}/contours.bin")
+def contours_bin(name: str):
+    """Smooth cell outlines for sharp drawing when zoomed in.
+
+    Binary, little-endian: uint32 n | int32 ids[n] | uint32 start[n+1] | uint16 xy[2*start[n]]
+    (points along each outline, in image pixels).
+    """
+    cache = WS.results(name) / "contours.bin"
+    if not cache.exists():
+        import cv2
+        from scipy import ndimage as ndi
+
+        lab = tifffile.imread(WS.results(name) / "labels.tif")
+        ids, starts, pts = [], [0], []
+        for i, sl in enumerate(ndi.find_objects(lab), 1):
+            if sl is None:
+                continue
+            m = np.pad((lab[sl] == i).astype(np.uint8), 1)
+            cs, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+            c = cv2.approxPolyDP(max(cs, key=cv2.contourArea), 0.6, True).reshape(-1, 2)
+            c = c + np.array([sl[1].start - 1, sl[0].start - 1])
+            ids.append(i)
+            pts.append(c.astype(np.uint16))
+            starts.append(starts[-1] + len(c))
+        xy = np.concatenate(pts) if pts else np.zeros((0, 2), np.uint16)
+        blob = (np.array([len(ids)], "<u4").tobytes() + np.array(ids, "<i4").tobytes()
+                + np.array(starts, "<u4").tobytes() + xy.astype("<u2").tobytes())
+        cache.write_bytes(blob)
+    return Response(cache.read_bytes(), media_type="application/octet-stream",
+                    headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/api/images/{name}/cells")
