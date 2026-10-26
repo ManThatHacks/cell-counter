@@ -59,6 +59,16 @@
       <button class="tbtn" id="fitBtn" title="Fit image (F)">Fit</button>
     </div>
     <div id="hoverInfo" hidden></div>
+    <div id="reviewBar" hidden>
+      <div class="rb-top"><b id="rbCount"></b><span id="rbState"></span></div>
+      <div class="rb-keys">
+        <button class="rbtn pos" id="rbYes"><kbd>Y</kbd> Positive</button>
+        <button class="rbtn neg" id="rbNo"><kbd>N</kbd> Negative</button>
+        <button class="rbtn" id="rbBack"><kbd>←</kbd> Back</button>
+        <button class="rbtn" id="rbSkip"><kbd>→</kbd> Skip</button>
+        <button class="rbtn" id="rbStop"><kbd>Esc</kbd> Stop</button>
+      </div>
+    </div>
     <div id="legend" hidden>
       <span><i class="sw pos"></i>positive</span>
       <span><i class="sw neg"></i>negative</span>
@@ -93,6 +103,12 @@
       <div class="sliderLabels"><span id="sliderLo"></span><span id="sliderVal"></span><span id="sliderHi"></span></div>
       <button id="resetAuto" class="btn small">Back to automatic</button>
       <p id="sliderHint" class="hint"></p>
+    </section>
+
+    <section>
+      <button id="reviewBtn" class="btn primary block">Check cells one by one</button>
+      <label class="check"><input type="checkbox" id="reviewSkipDone" checked> Skip cells already checked</label>
+      <p class="hint">Jumps from cell to cell, least certain first. Press <b>Y</b> if positive, <b>N</b> if negative, <b>→</b> to skip.</p>
     </section>
 
     <section>

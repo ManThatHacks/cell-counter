@@ -35,15 +35,6 @@ function toast(msg, err = false) {
 }
 const fmt = (x, d = 0) => (x == null || Number.isNaN(x) ? "–" : Number(x).toLocaleString(undefined, { maximumFractionDigits: d, minimumFractionDigits: d }));
 
-async function loadPixels(url) {
-  const blob = await (await fetch(url, { cache: "no-store" })).blob();
-  const bmp = await createImageBitmap(blob, { colorSpaceConversion: "none", premultiplyAlpha: "none" });
-  const c = new OffscreenCanvas(bmp.width, bmp.height);
-  const x = c.getContext("2d", { willReadFrequently: true });
-  x.drawImage(bmp, 0, 0);
-  return { w: bmp.width, h: bmp.height, data: x.getImageData(0, 0, bmp.width, bmp.height).data };
-}
-
 // ---------- state & image list ------------------------------------------------------------
 async function refreshState() {
   const st = await api("/api/state");
@@ -141,95 +132,108 @@ async function upload(files) {
 
 // ---------- selecting an image ----------------------------------------------------------------
 async function selectImage(name) {
-  S.sel = name; S.undo = [];
+  S.sel = name; S.undo = []; stopReview();
   renderList();
   try {
-    const [C, dapi, marker, lab] = await Promise.all([
-      api(`/api/images/${encodeURIComponent(name)}/cells`),
-      loadPixels(`/api/images/${encodeURIComponent(name)}/view/dapi.png`),
-      loadPixels(`/api/images/${encodeURIComponent(name)}/view/marker.png`),
-      loadPixels(`/api/images/${encodeURIComponent(name)}/labels.png`),
-    ]);
+    const C = await api(`/api/images/${encodeURIComponent(name)}/cells`);
     if (S.sel !== name) return;
-    setupImage(C, dapi, marker, lab);
-    // sharp outlines arrive a moment later; the pixel outlines show until then
-    loadContours(name).then((K) => { if (S.sel === name && S.img) { S.img.contours = K; render(); } })
-      .catch(() => {});
+    setupImage(C);
+    const K = await loadContours(name);
+    if (S.sel === name && S.img) { S.img.contours = K; render(); }
   } catch (e) { toast(`Could not open ${name}: ${e.message}`, true); }
 }
 
-function setupImage(C, dapi, marker, lab) {
-  const W = lab.w, H = lab.h, N = W * H;
-  const g = (d) => { const a = new Uint8Array(N); for (let i = 0; i < N; i++) a[i] = d[i * 4]; return a; };
-  const ids = new Int32Array(N);
-  for (let i = 0; i < N; i++) ids[i] = lab.data[i * 4] | (lab.data[i * 4 + 1] << 8) | (lab.data[i * 4 + 2] << 16);
-
-  const n = C.cell_id.length;
+function setupImage(C) {
+  const [H, W] = C.shape;
   let maxId = 0; for (const id of C.cell_id) maxId = Math.max(maxId, id);
   const idx = new Int32Array(maxId + 1).fill(-1);
   C.cell_id.forEach((id, i) => (idx[id] = i));
-
-  // boundary pixels per cell, stored compactly (CSR)
-  const counts = new Int32Array(n);
-  const isEdge = (p, x, y, id) => x === 0 || x === W - 1 || y === 0 || y === H - 1 ||
-    ids[p - 1] !== id || ids[p + 1] !== id || ids[p - W] !== id || ids[p + W] !== id;
-  for (let y = 0, p = 0; y < H; y++) for (let x = 0; x < W; x++, p++) {
-    const id = ids[p]; if (id && id <= maxId && idx[id] >= 0 && isEdge(p, x, y, id)) counts[idx[id]]++;
-  }
-  const start = new Int32Array(n + 1);
-  for (let i = 0; i < n; i++) start[i + 1] = start[i] + counts[i];
-  const edge = new Int32Array(start[n]); const fill = start.slice(0, n);
-  for (let y = 0, p = 0; y < H; y++) for (let x = 0; x < W; x++, p++) {
-    const id = ids[p]; if (id && id <= maxId && idx[id] >= 0 && isEdge(p, x, y, id)) edge[fill[idx[id]]++] = p;
-  }
-
   C.override = C.corrected.map((c, i) => (c ? C.positive[i] : null));
   C.base = C.base_positive.slice();
   S.C = C;
-  S.img = { W, H, dapi: g(dapi.data), marker: g(marker.data), ids, idx, edgeStart: start, edge,
-            composite: new OffscreenCanvas(W, H), overlay: new OffscreenCanvas(W, H) };
-  S.img.overlayData = new ImageData(W, H);
-
-  buildComposite(); drawAllOutlines(); fitView();
+  S.img = { W, H, idx, levels: C.levels, tile: C.tile, contours: null };
+  tiles.clear(); tileVersion++;
+  fitView();
   $("viewerEmpty").hidden = true; $("toolbar").hidden = false; $("legend").hidden = false; $("right").hidden = false;
   $("imgTitle").textContent = C.name;
   $("exportCells").href = `/api/images/${encodeURIComponent(C.name)}/cells.csv`;
   setupSlider(); renderStats(); renderApprove();
 }
 
-// ---------- drawing --------------------------------------------------------------------------
-function buildComposite() {
-  const { W, H, dapi, marker, composite } = S.img;
-  const im = new ImageData(W, H), d = im.data, L = S.layers;
-  const gain = Math.pow(2, +$("gainMarker").value);  // display only
+// ---------- image tiles ------------------------------------------------------------------------
+// The server cuts each image into 512-px tiles at halving resolutions; only tiles in view are
+// fetched, so even the largest polyps stay light in the browser.
+const tiles = new Map();   // key "z/x/y" -> {raw, canvas, version, loading}
+let tileVersion = 0;       // bumps when layers or brightness change, so tiles are re-tinted
+const MAX_TILES = 160;
+
+function tintTile(t) {
+  const L = S.layers, gain = Math.pow(2, +$("gainMarker").value);
   const lut = new Uint8ClampedArray(256);
   for (let v = 0; v < 256; v++) lut[v] = L.marker ? v * gain : 0;
-  // marker in red if the file stores it in red (merged RGB), otherwise green
   const mc = S.C && S.C.marker_color === "red" ? 0 : 1;
-  for (let i = 0, j = 0; i < W * H; i++, j += 4) {
+  const src = t.raw.data, out = new ImageData(t.raw.width, t.raw.height), d = out.data;
+  for (let j = 0; j < src.length; j += 4) {
     d[j] = 0; d[j + 1] = 0;
-    d[j + mc] = lut[marker[i]];
-    d[j + 2] = L.dapi ? Math.round(dapi[i] * 0.85) : 0;
+    d[j + mc] = lut[src[j]];
+    d[j + 2] = L.dapi ? Math.round(src[j + 2] * 0.85) : 0;
     d[j + 3] = 255;
   }
-  composite.getContext("2d").putImageData(im, 0, 0);
+  if (!t.canvas || t.canvas.width !== out.width || t.canvas.height !== out.height) t.canvas = new OffscreenCanvas(out.width, out.height);
+  t.canvas.getContext("2d").putImageData(out, 0, 0);
+  t.version = tileVersion;
 }
-function paintCell(i) {
-  const { edge, edgeStart, overlayData } = S.img;
-  const c = S.C.positive[i] ? COLORS.pos : COLORS.neg;
-  const d = overlayData.data;
-  for (let k = edgeStart[i]; k < edgeStart[i + 1]; k++) {
-    const j = edge[k] * 4; d[j] = c[0]; d[j + 1] = c[1]; d[j + 2] = c[2]; d[j + 3] = c[3];
+function getTile(z, x, y) {
+  const key = `${z}/${x}/${y}`;
+  let t = tiles.get(key);
+  if (t) { tiles.delete(key); tiles.set(key, t); }   // most recently used last
+  else {
+    t = { raw: null, canvas: null, version: -1, loading: true };
+    tiles.set(key, t);
+    const name = S.sel;
+    fetch(`/api/images/${encodeURIComponent(name)}/tile/${z}/${x}/${y}.png`)
+      .then((r) => (r.ok ? r.blob() : Promise.reject(r.status)))
+      .then((b) => createImageBitmap(b, { colorSpaceConversion: "none", premultiplyAlpha: "none" }))
+      .then((bmp) => {
+        if (S.sel !== name) return;
+        const c = new OffscreenCanvas(bmp.width, bmp.height), g = c.getContext("2d", { willReadFrequently: true });
+        g.drawImage(bmp, 0, 0);
+        t.raw = g.getImageData(0, 0, bmp.width, bmp.height); t.loading = false;
+        render();
+      })
+      .catch(() => { t.loading = false; });
+    while (tiles.size > MAX_TILES) tiles.delete(tiles.keys().next().value);
+  }
+  if (t.raw && t.version !== tileVersion) tintTile(t);
+  return t.raw ? t : null;
+}
+function drawTiles(w, h) {
+  const { scale, ox, oy } = S.view, { W, H, levels, tile: TS } = S.img;
+  const dpr = window.devicePixelRatio || 1;
+  const want = Math.min(levels - 1, Math.max(0, Math.floor(Math.log2(1 / (scale * dpr)))));
+  const x0 = Math.max(0, -ox / scale), y0 = Math.max(0, -oy / scale);
+  const x1 = Math.min(W, (w - ox) / scale), y1 = Math.min(H, (h - oy) / scale);
+  // coarsest level first as a backdrop, then the sharp level over it
+  for (const z of want === levels - 1 ? [want] : [levels - 1, want]) {
+    const f = Math.pow(2, z), span = TS * f;
+    for (let ty = Math.floor(y0 / span); ty * span < y1; ty++) {
+      for (let tx = Math.floor(x0 / span); tx * span < x1; tx++) {
+        const t = getTile(z, tx, ty);
+        if (t) ctx.drawImage(t.canvas, tx * span, ty * span, t.canvas.width * f, t.canvas.height * f);
+      }
+    }
   }
 }
-function drawAllOutlines() {
-  for (let i = 0; i < S.C.cell_id.length; i++) paintCell(i);
-  flushOverlay();
-}
-function flushOverlay() { S.img.overlay.getContext("2d").putImageData(S.img.overlayData, 0, 0); render(); }
 
+// ---------- drawing --------------------------------------------------------------------------
 const canvas = $("viewer"), ctx = canvas.getContext("2d");
+let renderQueued = false;
 function render() {
+  if (renderQueued) return;
+  renderQueued = true;
+  requestAnimationFrame(() => { renderQueued = false; renderNow(); });
+}
+function renderNow() {
   const dpr = window.devicePixelRatio || 1;
   const w = canvas.clientWidth, h = canvas.clientHeight;
   if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
@@ -243,18 +247,31 @@ function render() {
   // blend neighbouring pixels like microscope software, at every zoom level
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(S.img.composite, 0, 0);
+  drawTiles(w, h);
   if (S.layers.outlines) {
-    if (S.img.contours && scale >= 0.9) drawVectorOutlines(w, h);
-    else { ctx.imageSmoothingEnabled = false; ctx.drawImage(S.img.overlay, 0, 0); }
+    if (S.img.contours && scale >= 0.6) drawVectorOutlines(w, h);
+    else drawPositiveDots();
     // a dot on every cell the user changed
     ctx.fillStyle = COLORS.fix;
     const r = Math.max(2.5 / scale, 1.5);
     S.C.override.forEach((o, i) => {
-      if (o === null) return;
+      if (o === null || o === S.C.base[i]) return;
       ctx.beginPath(); ctx.arc(S.C.x[i], S.C.y[i], r, 0, 2 * Math.PI); ctx.fill();
     });
   }
+  if (R.on) drawReviewRing();
+}
+// zoomed out: outlines would be a blur, so positives show as yellow dots
+function drawPositiveDots() {
+  const { scale } = S.view, C = S.C;
+  ctx.fillStyle = `rgb(${COLORS.pos.slice(0, 3).join(",")})`;
+  const r = 3 / scale;
+  ctx.beginPath();
+  for (let i = 0; i < C.positive.length; i++) {
+    if (!C.positive[i]) continue;
+    ctx.moveTo(C.x[i] + r, C.y[i]); ctx.arc(C.x[i], C.y[i], r, 0, 2 * Math.PI);
+  }
+  ctx.fill();
 }
 // sharp outlines when zoomed in: draw each visible cell's traced outline as a line
 function drawVectorOutlines(w, h) {
@@ -284,7 +301,7 @@ async function loadContours(name) {
   const start = new Uint32Array(buf, 4 + 4 * n, n + 1);
   const xy = new Uint16Array(buf, 4 + 4 * n + 4 * (n + 1), 2 * start[n]);
   const minx = new Float32Array(n), miny = new Float32Array(n), maxx = new Float32Array(n), maxy = new Float32Array(n);
-  const idx = new Int32Array(n);
+  const idx = new Int32Array(n), byCell = new Int32Array(S.C.cell_id.length).fill(-1);
   for (let k = 0; k < n; k++) {
     let a = Infinity, b = Infinity, c = -Infinity, d = -Infinity;
     for (let j = start[k]; j < start[k + 1]; j++) {
@@ -293,8 +310,9 @@ async function loadContours(name) {
     }
     minx[k] = a; miny[k] = b; maxx[k] = c + 1; maxy[k] = d + 1;
     idx[k] = ids[k] < S.img.idx.length ? S.img.idx[ids[k]] : -1;
+    if (idx[k] >= 0) byCell[idx[k]] = k;
   }
-  return { n, start, xy, minx, miny, maxx, maxy, idx };
+  return { n, start, xy, minx, miny, maxx, maxy, idx, byCell };
 }
 
 function fitView() {
@@ -310,12 +328,21 @@ const toImage = (ev) => {
   const r = canvas.getBoundingClientRect();
   return [(ev.clientX - r.left - S.view.ox) / S.view.scale, (ev.clientY - r.top - S.view.oy) / S.view.scale];
 };
+// which cell is under the pointer: test the traced outlines (point in polygon)
 function cellAt(ev) {
-  if (!S.img) return -1;
-  const [x, y] = toImage(ev).map(Math.floor);
-  if (x < 0 || y < 0 || x >= S.img.W || y >= S.img.H) return -1;
-  const id = S.img.ids[y * S.img.W + x];
-  return id && id < S.img.idx.length ? S.img.idx[id] : -1;
+  if (!S.img || !S.img.contours) return -1;
+  const [x, y] = toImage(ev);
+  const K = S.img.contours;
+  for (let k = 0; k < K.n; k++) {
+    if (x < K.minx[k] || x > K.maxx[k] || y < K.miny[k] || y > K.maxy[k]) continue;
+    let inside = false;
+    for (let a = K.start[k], b = K.start[k + 1] - 1; a < K.start[k + 1]; b = a++) {
+      const xa = K.xy[2 * a] + 0.5, ya = K.xy[2 * a + 1] + 0.5, xb = K.xy[2 * b] + 0.5, yb = K.xy[2 * b + 1] + 0.5;
+      if ((ya > y) !== (yb > y) && x < ((xb - xa) * (y - ya)) / (yb - ya) + xa) inside = !inside;
+    }
+    if (inside) return K.idx[k];
+  }
+  return -1;
 }
 canvas.addEventListener("wheel", (ev) => {
   if (!S.img) return;
@@ -341,7 +368,7 @@ canvas.addEventListener("pointermove", (ev) => {
   if (i < 0) { hi.hidden = true; return; }
   const C = S.C;
   const val = C.source === "model" ? `model ${(100 * C.score[i]).toFixed(0)}% sure` : `brightness ${fmt(Math.max(0, C[featureOf()][i]))}`;
-  hi.textContent = `Cell ${C.cell_id[i]} · ${val} · ${C.positive[i] ? "positive" : "negative"}${C.override[i] !== null ? " (changed by you)" : ""}`;
+  hi.textContent = `Cell ${C.cell_id[i]} · ${val} · ${C.positive[i] ? "positive" : "negative"}${C.override[i] !== null ? " (checked by you)" : ""}`;
   hi.hidden = false;
 });
 canvas.addEventListener("pointerup", (ev) => {
@@ -360,7 +387,7 @@ async function switchCell(i, toOverride) {
   if (toOverride === undefined) S.undo.push({ i, prev });
   C.override[i] = next;
   C.positive[i] = next === null ? C.base[i] : next;
-  paintCell(i); flushOverlay(); renderStats(); drawHist();
+  render(); renderStats(); drawHist();
   try {
     const r = await post(`/api/images/${encodeURIComponent(C.name)}/flip`, { cell_id: C.cell_id[i], positive: next });
     updateListSummary(r.summary);
@@ -379,14 +406,18 @@ function updateListSummary(summary) {
 // ---------- stats ---------------------------------------------------------------------------
 function renderStats() {
   const C = S.C, n = C.positive.length;
-  let pos = 0, fixed = 0;
-  for (let i = 0; i < n; i++) { if (C.positive[i]) pos++; if (C.override[i] !== null) fixed++; }
+  let pos = 0, checked = 0, fixed = 0;
+  for (let i = 0; i < n; i++) {
+    if (C.positive[i]) pos++;
+    if (C.override[i] !== null) { checked++; if (C.override[i] !== C.base[i]) fixed++; }
+  }
   $("statPct").textContent = n ? `${fmt(100 * pos / n, 1)}%` : "–";
   $("statPos").textContent = fmt(pos);
   $("statN").textContent = fmt(n);
   const area = C.summary.tissue_area_mm2;
   $("statDens").textContent = area ? fmt(pos / area) : "–";
-  $("statFix").textContent = fixed ? `You changed ${fixed} cell${fixed > 1 ? "s" : ""} on this image.` : "";
+  $("statFix").textContent = checked
+    ? `You checked ${checked} cell${checked > 1 ? "s" : ""} on this image${fixed ? ` and changed ${fixed}` : ""}.` : "";
 }
 
 // ---------- threshold / strictness slider -------------------------------------------------------
@@ -443,7 +474,7 @@ function applyCutoff() {
     C.base[i] = vals[i] >= SL.cutoff;
     C.positive[i] = C.override[i] === null ? C.base[i] : C.override[i];
   }
-  drawAllOutlines(); renderStats(); drawHist(); syncSliderInput();
+  render(); renderStats(); drawHist(); syncSliderInput();
 }
 function drawHist() {
   const cv = $("hist"), dpr = window.devicePixelRatio || 1;
@@ -563,23 +594,98 @@ $("useModel").addEventListener("change", async (e) => {
   if (S.sel) selectImage(S.sel);
 });
 
+// ---------- review cells one by one -----------------------------------------------------------------
+// Positives plus borderline negatives, least certain first. Each decision is saved as the user's
+// call for that cell, so it also becomes training data.
+const R = { on: false, queue: [], pos: 0 };
+
+function buildQueue() {
+  const C = S.C, n = C.positive.length, skipDone = $("reviewSkipDone").checked;
+  const model = SL.mode === "model";
+  const vals = model ? C.score : C[SL.feature];
+  const cut = SL.cutoff;
+  const dist = (v) => (model ? Math.abs(v - cut) : Math.abs(T(v) - T(cut)));
+  const near = (v) => (model ? v >= 0.2 : v >= 0.5 * cut);
+  const q = [];
+  for (let i = 0; i < n; i++) {
+    if (skipDone && C.override[i] !== null) continue;
+    if (C.positive[i] || near(vals[i])) q.push(i);
+  }
+  q.sort((a, b) => dist(vals[a]) - dist(vals[b]));
+  return q;
+}
+function startReview() {
+  if (!S.img || !S.img.contours) return toast("The image is still loading.");
+  R.queue = buildQueue(); R.pos = 0; R.on = true;
+  if (!R.queue.length) { R.on = false; return toast("No cells left to check on this image."); }
+  $("reviewBar").hidden = false; $("reviewBtn").textContent = "Stop checking";
+  if (S.view.scale < 2.5) S.view.scale = 3;
+  showReviewCell();
+}
+function stopReview() {
+  if (!R.on) return;
+  R.on = false; $("reviewBar").hidden = true; $("reviewBtn").textContent = "Check cells one by one";
+  render();
+}
+function showReviewCell() {
+  if (R.pos >= R.queue.length) { stopReview(); toast("All candidate cells checked on this image."); return; }
+  const i = R.queue[R.pos], C = S.C;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  S.view.ox = w / 2 - C.x[i] * S.view.scale;
+  S.view.oy = h / 2 - C.y[i] * S.view.scale;
+  const who = C.override[i] !== null ? "you" : C.source === "model" ? "learned model" : "threshold";
+  const val = SL.mode === "model" ? `model ${(100 * C.score[i]).toFixed(0)}% sure` : `value ${fmt(Math.max(0, C[SL.feature][i]))} (cutoff ${fmt(SL.cutoff)})`;
+  $("rbCount").textContent = `Cell ${R.pos + 1} of ${R.queue.length}`;
+  $("rbState").textContent = `now ${C.positive[i] ? "positive" : "negative"} by ${who} · ${val}`;
+  render();
+}
+function decide(val) {
+  if (!R.on) return;
+  const i = R.queue[R.pos];
+  S.undo.push({ i, prev: S.C.override[i] });
+  switchCell(i, val);
+  R.pos++; showReviewCell();
+}
+function drawReviewRing() {
+  const i = R.queue[R.pos]; if (i === undefined) return;
+  const K = S.img.contours, k = K.byCell[i], s = S.view.scale;
+  const rad = k >= 0 ? Math.max(K.maxx[k] - K.minx[k], K.maxy[k] - K.miny[k]) / 2 + 8 / s : 14;
+  ctx.save();
+  ctx.setLineDash([6 / s, 4 / s]); ctx.lineWidth = 2 / s; ctx.strokeStyle = "#3ee0ff";
+  ctx.beginPath(); ctx.arc(S.C.x[i], S.C.y[i], rad, 0, 2 * Math.PI); ctx.stroke();
+  ctx.restore();
+}
+$("reviewBtn").addEventListener("click", () => (R.on ? stopReview() : startReview()));
+$("rbYes").addEventListener("click", () => decide(true));
+$("rbNo").addEventListener("click", () => decide(false));
+$("rbSkip").addEventListener("click", () => { R.pos++; showReviewCell(); });
+$("rbBack").addEventListener("click", () => { R.pos = Math.max(0, R.pos - 1); showReviewCell(); });
+$("rbStop").addEventListener("click", stopReview);
+
 // ---------- toolbar, keys, wiring ----------------------------------------------------------------
 function toggleLayer(layer) {
   S.layers[layer] = !S.layers[layer];
   document.querySelector(`.tbtn[data-layer="${layer}"]`).classList.toggle("on", S.layers[layer]);
-  if (layer !== "outlines") buildComposite();
+  if (layer !== "outlines") tileVersion++;
   render();
 }
 document.querySelectorAll(".tbtn[data-layer]").forEach((b) => b.addEventListener("click", () => toggleLayer(b.dataset.layer)));
 $("undoBtn").addEventListener("click", undo);
 $("gainMarker").addEventListener("input", (e) => {
   $("gainVal").textContent = `${Math.pow(2, +e.target.value).toFixed(1).replace(/\.0$/, "")}×`;
-  if (S.img) { buildComposite(); render(); }
+  if (S.img) { tileVersion++; render(); }
 });
 $("fitBtn").addEventListener("click", () => S.img && fitView());
 document.addEventListener("keydown", (e) => {
   if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT" || !S.img) return;
   const k = e.key.toLowerCase();
+  if (R.on) {
+    if (k === "y") return decide(true);
+    if (k === "n") return decide(false);
+    if (k === "arrowright" || k === " ") { e.preventDefault(); R.pos++; return showReviewCell(); }
+    if (k === "arrowleft") { R.pos = Math.max(0, R.pos - 1); return showReviewCell(); }
+    if (k === "escape") return stopReview();
+  }
   if (k === "d") toggleLayer("dapi"); else if (k === "m") toggleLayer("marker");
   else if (k === "o") toggleLayer("outlines"); else if (k === "z") undo(); else if (k === "f") fitView();
 });

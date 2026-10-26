@@ -102,6 +102,7 @@ class Workspace:
             try:
                 for f in ("view_dapi.png", "view_marker.png", "labels_rgb.png", "contours.bin"):
                     (self.results(name) / f).unlink(missing_ok=True)
+                PYR.drop(name)
                 analyze(self.file_for(name), self.settings(), self.root / "results")
                 self.jobs[name] = {"status": "done"}
             except Exception as e:  # noqa: BLE001 - shown to the user
@@ -254,6 +255,81 @@ def labels_png(name: str):
     return Response(cache.read_bytes(), media_type="image/png", headers={"Cache-Control": "no-cache"})
 
 
+TILE = 512
+
+
+class Pyramid:
+    """8-bit display layers (marker, nuclei) at halving resolutions, kept for the two latest images."""
+
+    def __init__(self, keep: int = 2):
+        self.keep = keep
+        self.items: dict[str, list[tuple[np.ndarray, np.ndarray]]] = {}
+        self.lock = threading.Lock()
+
+    def get(self, name: str) -> list[tuple[np.ndarray, np.ndarray]]:
+        with self.lock:
+            if name in self.items:
+                self.items[name] = self.items.pop(name)  # most recent last
+                return self.items[name]
+        levels = self._build(name)
+        with self.lock:
+            self.items[name] = levels
+            while len(self.items) > self.keep:
+                self.items.pop(next(iter(self.items)))
+        return levels
+
+    def drop(self, name: str) -> None:
+        with self.lock:
+            self.items.pop(name, None)
+
+    @staticmethod
+    def _to8(ch: np.ndarray) -> np.ndarray:
+        if ch.dtype == np.uint8:
+            return np.ascontiguousarray(ch)  # 8-bit: show values as stored
+        lo, hi = np.percentile(ch[::4, ::4], [0.5, 99.8])
+        return (np.clip((ch.astype(np.float32) - lo) / (hi - lo + 1e-9), 0, 1) * 255).astype(np.uint8)
+
+    def _build(self, name: str):
+        import cv2
+
+        from ..io import _imagej_metadata, _ome_metadata, _resolve, _to_channels_first
+        s = Settings.load(WS.results(name) / "settings.yaml")
+        with tifffile.TiffFile(WS.file_for(name)) as t:
+            names, _ = _ome_metadata(t)
+            if not names:
+                names, _ = _imagej_metadata(t)
+            data = _to_channels_first(t.series[0].asarray(), t.series[0].axes)
+        n = data.shape[0]
+        names = (names + [""] * n)[:n]
+        m = self._to8(data[_resolve(s.marker_channel, names, n, "marker")])
+        d = self._to8(data[_resolve(s.dapi_channel, names, n, "DAPI")])
+        levels = [(m, d)]
+        while max(levels[-1][0].shape) > TILE:
+            pm, pd_ = levels[-1]
+            size = (max(pm.shape[1] // 2, 1), max(pm.shape[0] // 2, 1))
+            levels.append((cv2.resize(pm, size, interpolation=cv2.INTER_AREA),
+                           cv2.resize(pd_, size, interpolation=cv2.INTER_AREA)))
+        return levels
+
+
+PYR = Pyramid()
+
+
+@app.get("/api/images/{name}/tile/{z}/{tx}/{ty}.png")
+def tile(name: str, z: int, tx: int, ty: int):
+    """One 512-px tile: red = marker, blue = nuclei (8-bit), at zoom level z (each level halves)."""
+    levels = PYR.get(name)
+    if not 0 <= z < len(levels):
+        raise HTTPException(404)
+    m, d = levels[z]
+    ys, xs = slice(ty * TILE, (ty + 1) * TILE), slice(tx * TILE, (tx + 1) * TILE)
+    mt, dt = m[ys, xs], d[ys, xs]
+    if mt.size == 0:
+        raise HTTPException(404)
+    rgb = np.stack([mt, np.zeros_like(mt), dt], -1)
+    return Response(_png(rgb), media_type="image/png", headers={"Cache-Control": "max-age=3600"})
+
+
 @app.get("/api/images/{name}/contours.bin")
 def contours_bin(name: str):
     """Smooth cell outlines for sharp drawing when zoomed in.
@@ -299,6 +375,8 @@ def cells(name: str):
     return {
         "name": name,
         "shape": list(lab_shape),
+        "tile": TILE,
+        "levels": _n_levels(lab_shape),
         "pixel_size_um": img_px,
         "cell_id": c["cell_id"].tolist(),
         "x": (c["x_um"] / (img_px or 1.0)).round(1).tolist(),
@@ -318,6 +396,15 @@ def cells(name: str):
         "marker_color": _marker_color(name, s.marker_channel),
         "summary": WS.summary(name),
     }
+
+
+def _n_levels(shape) -> int:
+    """Number of zoom levels the Pyramid builds for an image of this shape."""
+    h, w = shape[:2]
+    n = 1
+    while max(h, w) > TILE:
+        h, w, n = max(h // 2, 1), max(w // 2, 1), n + 1
+    return n
 
 
 def _marker_color(name: str, marker_channel) -> str:

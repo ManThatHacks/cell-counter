@@ -62,6 +62,19 @@ def test_full_flow(client):
     assert np.array_equal(ids, s.labels)
     assert c.get("/api/images/slide1/view/marker.png").status_code == 200
 
+    # tiles: level 0 matches the image; the coarsest level fits in one tile
+    from io import BytesIO as _B
+    from PIL import Image as _I
+    lv = cells["levels"]
+    t0 = np.asarray(_I.open(_B(c.get("/api/images/slide1/tile/0/0/0.png").content)))
+    assert t0.shape[:2] == (min(512, s.labels.shape[0]), min(512, s.labels.shape[1]))
+    ref = s.marker.astype(np.uint16)[:512, :512].astype(float)   # 16-bit marker, stretched to 8-bit by the server
+    assert np.corrcoef(t0[..., 0].ravel().astype(float), ref.ravel())[0, 1] > 0.95
+    assert np.corrcoef(t0[..., 2].ravel().astype(float), s.dapi.astype(np.uint16)[:512, :512].ravel().astype(float))[0, 1] > 0.95
+    top = np.asarray(_I.open(_B(c.get(f"/api/images/slide1/tile/{lv - 1}/0/0.png").content)))
+    assert max(top.shape[:2]) <= 512
+    assert c.get(f"/api/images/slide1/tile/{lv}/0/0.png").status_code == 404
+
     # traced outlines: one per cell, points inside the image, around the right cell
     buf = c.get("/api/images/slide1/contours.bin").content
     n = int(np.frombuffer(buf, "<u4", 1)[0])
