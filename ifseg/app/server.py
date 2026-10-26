@@ -135,10 +135,22 @@ app = FastAPI(title="ifseg")
 
 @app.get("/")
 def index():
-    return FileResponse(STATIC / "index.html")
+    """The page, with a version tag on its script and stylesheet so browsers never run stale code."""
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    for f in ("app.js", "style.css"):
+        v = int((STATIC / f).stat().st_mtime)
+        html = html.replace(f'/static/{f}"', f'/static/{f}?v={v}"')
+    return Response(html, media_type="text/html", headers={"Cache-Control": "no-cache"})
 
 
-app.mount("/static", StaticFiles(directory=STATIC), name="static")
+class _RevalidatedStatic(StaticFiles):
+    async def get_response(self, path, scope):
+        resp = await super().get_response(path, scope)
+        resp.headers["Cache-Control"] = "no-cache"  # always check with the server before reusing
+        return resp
+
+
+app.mount("/static", _RevalidatedStatic(directory=STATIC), name="static")
 
 
 @app.get("/api/state")

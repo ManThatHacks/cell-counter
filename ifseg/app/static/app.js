@@ -619,6 +619,7 @@ function startReview() {
   R.queue = buildQueue(); R.pos = 0; R.on = true;
   if (!R.queue.length) { R.on = false; return toast("No cells left to check on this image."); }
   $("reviewBar").hidden = false; $("reviewBtn").textContent = "Stop checking";
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();  // so Space/Enter can't re-click the button
   if (S.view.scale < 2.5) S.view.scale = 3;
   showReviewCell();
 }
@@ -677,15 +678,17 @@ $("gainMarker").addEventListener("input", (e) => {
 });
 $("fitBtn").addEventListener("click", () => S.img && fitView());
 document.addEventListener("keydown", (e) => {
-  if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT" || !S.img) return;
+  if (!S.img) return;
+  const typing = e.target.tagName === "SELECT" || (e.target.tagName === "INPUT" && !["checkbox", "range", "button"].includes(e.target.type));
   const k = e.key.toLowerCase();
-  if (R.on) {
-    if (k === "y") return decide(true);
-    if (k === "n") return decide(false);
-    if (k === "arrowright" || k === " ") { e.preventDefault(); R.pos++; return showReviewCell(); }
-    if (k === "arrowleft") { R.pos = Math.max(0, R.pos - 1); return showReviewCell(); }
-    if (k === "escape") return stopReview();
+  // during a review the keys work wherever focus is (a ticked checkbox, a clicked button…)
+  if (R.on && !typing) {
+    const act = { y: () => decide(true), n: () => decide(false), escape: stopReview,
+                  arrowright: () => { R.pos++; showReviewCell(); }, " ": () => { R.pos++; showReviewCell(); },
+                  arrowleft: () => { R.pos = Math.max(0, R.pos - 1); showReviewCell(); } }[k];
+    if (act) { e.preventDefault(); act(); return; }
   }
+  if (typing) return;
   if (k === "d") toggleLayer("dapi"); else if (k === "m") toggleLayer("marker");
   else if (k === "o") toggleLayer("outlines"); else if (k === "z") undo(); else if (k === "f") fitView();
 });
