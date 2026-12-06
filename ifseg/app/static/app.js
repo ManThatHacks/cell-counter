@@ -103,7 +103,10 @@ function renderTool() {
   $("gpuSel").disabled = !g.available;
   $("gpuRow").title = g.available
     ? "Use the graphics card for cell outlines (much faster). Organoid counting always runs on the processor."
-    : "No usable graphics card found: everything runs on the processor (CPU).";
+    : g.installable
+      ? "Your NVIDIA graphics card can speed up cell outlines: close the app, run \"Add GPU support\" in the Cell Counter folder, then start it again."
+      : "No usable graphics card found: everything runs on the processor (CPU).";
+  $("gpuSel").options[0].textContent = g.available ? "GPU (graphics card)" : g.installable ? "GPU (needs \"Add GPU support\")" : "GPU (not found)";
   applyWords();
 }
 function applyWords() {

@@ -13,7 +13,9 @@ def _get_model(name: str, gpu: bool):
 
     key = (name, gpu)
     if key not in _MODELS:
-        _MODELS[key] = models.CellposeModel(gpu=gpu, pretrained_model=name)
+        # 16-bit weights halve GPU memory, but most processors have no hardware for bfloat16
+        # and emulate it: a 512 px crop took >10 min on a 6-core CPU instead of 47 s in 32-bit.
+        _MODELS[key] = models.CellposeModel(gpu=gpu, pretrained_model=name, use_bfloat16=gpu)
     return _MODELS[key]
 
 

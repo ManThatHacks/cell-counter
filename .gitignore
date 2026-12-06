@@ -7,3 +7,5 @@ data/
 .pytest_cache/
 workspace*/
 results/
+dist/
+build/

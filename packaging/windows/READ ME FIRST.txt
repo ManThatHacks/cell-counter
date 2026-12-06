@@ -1,0 +1,59 @@
+CELL COUNTER
+============
+
+Counts positive cells in fluorescence tissue images, and organoids in
+brightfield well photos. Everything runs on this computer: no internet,
+no account, and your images never leave the machine.
+
+
+START
+-----
+1. Double-click "Start Cell Counter".
+   The first time, Windows may say "Windows protected your PC".
+   Click "More info", then "Run anyway". (The app is not signed with a
+   paid certificate; that is the only reason for the warning.)
+2. Your browser opens on the app. Keep the black window open while you
+   work. Close it to stop the app.
+
+Your images and results are kept in  Documents\Cell Counter
+(one folder per tool). Delete that folder to start fresh. Installing a
+newer version of the app keeps it.
+
+
+CELLS (fluorescence)
+--------------------
+- Add multichannel TIFF files (a nuclear stain such as DAPI + one marker).
+- Pick which channel is the nuclei and which is the marker.
+- The app outlines every nucleus and calls each cell positive or negative.
+- Move the slider to change the cut-off, click a cell to switch it, or use
+  "Check one by one" (Y = positive, N = negative).
+- Press "Done reviewing this image", then "Learn from my reviews":
+  the app learns your calls and applies them to new images.
+
+
+ORGANOIDS (brightfield)
+-----------------------
+- Add photos of a well (JPG, PNG, TIF; one well per photo; any resolution).
+- Choose your plate type so sizes come out in micrometres and counts per
+  mm2 of well. Check the well diameter on your plate's datasheet.
+- Results per photo: organoids counted, organoids per mm2 of well, and an
+  estimate for the whole well (if part of the well is outside the photo,
+  that estimate assumes organoids are spread evenly).
+- Click an organoid to switch it between counted and not counted; the
+  app learns from your corrections the same way as for cells.
+
+
+GRAPHICS CARD (optional)
+------------------------
+Cell outlines run on the processor by default, which is slow: a 2048 x
+2048 pixel field takes about 12 minutes on a 6-core processor. With an
+NVIDIA graphics card, run "Add GPU support" once (needs internet, about
+3 GB; can take half an hour), then choose GPU at the top right of the
+app: the same field takes about 30 seconds. Organoid counting is fast
+without it (under 20 seconds per photo).
+
+
+RESULTS
+-------
+"Download results (CSV)" gives one row per image; the per-image table gives
+one row per cell or organoid. Both open in Excel.

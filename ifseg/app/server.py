@@ -299,6 +299,18 @@ def _gpu_available() -> bool:
         return False
 
 
+def _nvidia_card_without_gpu_build() -> bool:
+    """An NVIDIA card is present but the installed PyTorch is the processor-only build."""
+    import shutil
+    try:
+        import torch
+        if torch.version.cuda:
+            return False
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(shutil.which("nvidia-smi") or Path("C:/Windows/System32/nvidia-smi.exe").exists())
+
+
 GPU = {"available": None}
 
 
@@ -321,10 +333,12 @@ def state(ws: str = "cells"):
         images.append(entry)
     if GPU["available"] is None:
         GPU["available"] = _gpu_available()
+        GPU["installable"] = not GPU["available"] and _nvidia_card_without_gpu_build()
     st = w.app_state()
     out = {"tool": w.tool.kind, "images": images, "model": model_info(w.root, w.key()), "key": w.key(),
            "strictness": st["strictness"], "words": w.tool.words, "accept": list(w.tool.suffixes),
-           "gpu": {"available": GPU["available"], "use": bool(st["use_gpu"]) and GPU["available"]}}
+           "gpu": {"available": GPU["available"], "installable": GPU.get("installable", False),
+                   "use": bool(st["use_gpu"]) and GPU["available"]}}
     if isinstance(s, OrganoidSettings):
         out["settings"] = {"plate": s.plate, "well_diameter_mm": s.well_diameter_mm, "roi": s.roi}
         out["plates"] = PLATES
