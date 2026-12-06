@@ -3,7 +3,10 @@
 // click to switch a cell, slider to move the threshold, buttons to review and learn.
 
 const $ = (id) => document.getElementById(id);
+let savedTool = "cells";
+try { savedTool = localStorage.getItem("ifseg.tool") || "cells"; } catch (_) {}
 const S = {
+  tool: savedTool === "organoids" ? "organoids" : "cells", words: {}, plates: {},
   images: [], settings: null, model: null, strictness: 0.5, sel: null,
   layers: { dapi: true, marker: true, outlines: true },
   view: { scale: 1, ox: 0, oy: 0 },
@@ -14,8 +17,10 @@ const S = {
 const COLORS = { pos: [255, 212, 0, 255], neg: [154, 163, 173, 200], fix: "#ff3db8" };
 
 // ---------- helpers -------------------------------------------------------------------
+// every API request names the tool it is for (?ws=cells or ?ws=organoids)
+const withTool = (p) => (p.startsWith("/api/") && !/[?&]ws=/.test(p) ? p + (p.includes("?") ? "&" : "?") + "ws=" + S.tool : p);
 async function api(path, opts = {}) {
-  const r = await fetch(path, opts);
+  const r = await fetch(withTool(path), opts);
   if (!r.ok) {
     let msg = r.statusText;
     try { msg = (await r.json()).detail || msg; } catch (_) {}
@@ -38,8 +43,10 @@ const fmt = (x, d = 0) => (x == null || Number.isNaN(x) ? "–" : Number(x).toLo
 // ---------- state & image list ------------------------------------------------------------
 async function refreshState() {
   const st = await api("/api/state");
+  if (st.tool !== S.tool) return st;              // the user switched tools while this was loading
   S.images = st.images; S.settings = st.settings; S.model = st.model; S.strictness = st.strictness;
-  renderList(); renderSettings(); renderModel();
+  S.words = st.words || {}; S.plates = st.plates || {}; S.gpu = st.gpu;
+  renderTool(); renderList(); renderSettings(); renderModel();
   const busy = st.images.some((i) => i.status === "queued" || i.status === "running");
   if (S.sel) {
     const cur = st.images.find((i) => i.name === S.sel);
@@ -65,7 +72,9 @@ function renderList() {
     if (im.name === S.sel) li.className = "sel";
     let meta = "";
     if (im.status === "ready" || im.status === "outdated") {
-      meta = `<span>${fmt(im.summary.pct_positive, 1)}% positive</span>`;
+      meta = S.tool === "organoids"
+        ? `<span>${fmt(im.summary.n_positive)} organoids${im.summary.positive_per_mm2 != null ? ` · ${fmt(im.summary.positive_per_mm2, 1)}/mm²` : ""}</span>`
+        : `<span>${fmt(im.summary.pct_positive, 1)}% positive</span>`;
       if (im.approved) meta += `<span class="chip ok">reviewed</span>`;
       if (im.status === "outdated") meta += `<span class="chip warn">settings changed</span>`;
     } else if (im.status === "running") meta = `<span class="chip run">analyzing…</span>`;
@@ -79,13 +88,78 @@ function renderList() {
   $("reanalyze").hidden = !S.images.some((i) => i.status === "outdated" || i.status === "new");
 }
 
+// ---------- tools ---------------------------------------------------------------------------
+function renderTool() {
+  const org = S.tool === "organoids";
+  document.querySelectorAll(".tool").forEach((b) => b.classList.toggle("on", b.dataset.tool === S.tool));
+  $("settingsBox").hidden = org; $("plateBox").hidden = !org;
+  $("addHint").textContent = org
+    ? "Brightfield photos (JPG, PNG, TIFF or BMP), one well per photo. Any resolution."
+    : "Multichannel TIFF files with a nuclear stain (DAPI/Hoechst) and one marker.";
+  $("fileInput").accept = org ? ".jpg,.jpeg,.png,.tif,.tiff,.bmp" : ".tif,.tiff";
+  $("exportAll").href = withTool("/api/export.csv");
+  const g = S.gpu || { available: false, use: false };
+  $("gpuSel").value = g.use ? "gpu" : "cpu";
+  $("gpuSel").disabled = !g.available;
+  $("gpuRow").title = g.available
+    ? "Use the graphics card for cell outlines (much faster). Organoid counting always runs on the processor."
+    : "No usable graphics card found: everything runs on the processor (CPU).";
+  applyWords();
+}
+function applyWords() {
+  const w = S.words || {};
+  document.querySelectorAll(".w-positive").forEach((e) => (e.textContent = w.positive || "positive"));
+  document.querySelectorAll(".w-negative").forEach((e) => (e.textContent = w.negative || "negative"));
+  const obj = w.object || "cell";
+  document.querySelectorAll(".w-a-object").forEach((e) => (e.textContent = `${/^[aeiou]/i.test(obj) ? "an" : "a"} ${obj}`));
+}
+function switchTool(tool) {
+  if (tool === S.tool) return;
+  stopReview();
+  S.tool = tool; S.sel = null; S.C = null; S.img = null; S.images = []; SL = null; channelList = [];
+  try { localStorage.setItem("ifseg.tool", tool); } catch (_) {}
+  tiles.clear();
+  $("right").hidden = true; $("toolbar").hidden = true; $("legend").hidden = true; $("hoverInfo").hidden = true;
+  render(); renderTool(); renderList();
+  loadChannels().then(refreshState).catch((e) => toast(e.message, true));
+}
+document.querySelectorAll(".tool").forEach((b) => b.addEventListener("click", () => switchTool(b.dataset.tool)));
+$("gpuSel").addEventListener("change", async (e) => {
+  try {
+    await put("/api/gpu", { use_gpu: e.target.value === "gpu" });
+    toast(e.target.value === "gpu" ? "Cell outlines will use the graphics card." : "Everything will run on the processor (slower for cell outlines).");
+  } catch (err) { toast(err.message, true); }
+});
+
 // ---------- settings ------------------------------------------------------------------------
 let channelList = [];
 async function loadChannels() {
-  channelList = (await api("/api/channels")).channels;
+  channelList = S.tool === "cells" ? (await api("/api/channels")).channels : [];
   renderSettings();
 }
+function renderPlate() {
+  const st = S.settings || {};
+  const opts = [["", "Not set (sizes in pixels)"], ...Object.entries(S.plates).map(([k, v]) => [k, `${k} plate (≈ ${v} mm well)`]), ["custom", "Other: type the well diameter"]];
+  $("plateSel").innerHTML = opts.map(([v, l]) => `<option value="${v}">${l}</option>`).join("");
+  $("plateSel").value = st.plate || "";
+  $("customRow").hidden = st.plate !== "custom";
+  if (st.well_diameter_mm) $("wellMm").value = st.well_diameter_mm;
+  $("roiSel").value = st.roi || "auto";
+}
+async function saveOrganoidSettings() {
+  const plate = $("plateSel").value || null;
+  $("customRow").hidden = plate !== "custom";
+  const mm = parseFloat($("wellMm").value);
+  if (plate === "custom" && !(mm > 0)) return;        // wait until a diameter is typed
+  try {
+    await put("/api/settings", { plate, well_diameter_mm: plate === "custom" ? mm : null, roi: $("roiSel").value });
+    await refreshState();
+  } catch (e) { toast(e.message, true); }
+}
+["plateSel", "roiSel"].forEach((id) => $(id).addEventListener("change", saveOrganoidSettings));
+$("wellMm").addEventListener("change", saveOrganoidSettings);
 function renderSettings() {
+  if (S.tool === "organoids") return renderPlate();
   const fill = (sel, val) => {
     sel.innerHTML = channelList.map((c) => `<option value="${c.index}">${c.name}</option>`).join("");
     const byName = channelList.find((c) => c.name === String(val));
@@ -123,7 +197,7 @@ async function upload(files) {
     const first = S.images.length === 0;
     await api("/api/upload", { method: "POST", body: fd });
     await loadChannels();
-    if (first) { guessSettings(); await put("/api/settings", chosenSettings()); }
+    if (first && S.tool === "cells") { guessSettings(); await put("/api/settings", chosenSettings()); }
     await post("/api/analyze", {});
     toast("Analyzing. Each image takes a few seconds.");
     await refreshState();
@@ -156,8 +230,17 @@ function setupImage(C) {
   fitView();
   $("viewerEmpty").hidden = true; $("toolbar").hidden = false; $("legend").hidden = false; $("right").hidden = false;
   $("imgTitle").textContent = C.name;
-  $("exportCells").href = `/api/images/${encodeURIComponent(C.name)}/cells.csv`;
+  $("exportCells").href = withTool(`/api/images/${encodeURIComponent(C.name)}/cells.csv`);
+  applyDisplay();
   setupSlider(); renderStats(); renderApprove();
+}
+
+function applyDisplay() {
+  const gray = S.C && S.C.mode === "gray";
+  document.querySelectorAll(".tbtn.fluo").forEach((b) => (b.hidden = gray));
+  $("gainLabel").textContent = gray ? "Brightness" : "Marker brightness";
+  if (gray) { S.layers.marker = true; S.layers.dapi = true; }
+  applyWords();
 }
 
 // ---------- image tiles ------------------------------------------------------------------------
@@ -173,6 +256,13 @@ function tintTile(t) {
   for (let v = 0; v < 256; v++) lut[v] = L.marker ? v * gain : 0;
   const mc = S.C && S.C.marker_color === "red" ? 0 : 1;
   const src = t.raw.data, out = new ImageData(t.raw.width, t.raw.height), d = out.data;
+  if (S.C && S.C.mode === "gray") {                 // brightfield photo: grey, brightness applies to all
+    for (let j = 0; j < src.length; j += 4) { const v = lut[src[j]]; d[j] = v; d[j + 1] = v; d[j + 2] = v; d[j + 3] = 255; }
+    if (!t.canvas || t.canvas.width !== out.width || t.canvas.height !== out.height) t.canvas = new OffscreenCanvas(out.width, out.height);
+    t.canvas.getContext("2d").putImageData(out, 0, 0);
+    t.version = tileVersion;
+    return;
+  }
   for (let j = 0; j < src.length; j += 4) {
     d[j] = 0; d[j + 1] = 0;
     d[j + mc] = lut[src[j]];
@@ -191,7 +281,7 @@ function getTile(z, x, y) {
     t = { raw: null, canvas: null, version: -1, loading: true };
     tiles.set(key, t);
     const name = S.sel;
-    fetch(`/api/images/${encodeURIComponent(name)}/tile/${z}/${x}/${y}.png`)
+    fetch(withTool(`/api/images/${encodeURIComponent(name)}/tile/${z}/${x}/${y}.png`))
       .then((r) => (r.ok ? r.blob() : Promise.reject(r.status)))
       .then((b) => createImageBitmap(b, { colorSpaceConversion: "none", premultiplyAlpha: "none" }))
       .then((bmp) => {
@@ -295,7 +385,7 @@ function drawVectorOutlines(w, h) {
 }
 
 async function loadContours(name) {
-  const buf = await (await fetch(`/api/images/${encodeURIComponent(name)}/contours.bin`, { cache: "no-store" })).arrayBuffer();
+  const buf = await (await fetch(withTool(`/api/images/${encodeURIComponent(name)}/contours.bin`), { cache: "no-store" })).arrayBuffer();
   const n = new Uint32Array(buf, 0, 1)[0];
   const ids = new Int32Array(buf, 4, n);
   const start = new Uint32Array(buf, 4 + 4 * n, n + 1);
@@ -367,8 +457,9 @@ canvas.addEventListener("pointermove", (ev) => {
   const i = cellAt(ev), hi = $("hoverInfo");
   if (i < 0) { hi.hidden = true; return; }
   const C = S.C;
-  const val = C.source === "model" ? `model ${(100 * C.score[i]).toFixed(0)}% sure` : `brightness ${fmt(Math.max(0, C[featureOf()][i]))}`;
-  hi.textContent = `Cell ${C.cell_id[i]} · ${val} · ${C.positive[i] ? "positive" : "negative"}${C.override[i] !== null ? " (checked by you)" : ""}`;
+  const val = C.source === "model" ? `model ${(100 * C.score[i]).toFixed(0)}% sure` : `${featureLabel(featureOf())} ${fmtFeature(featureOf(), C[featureOf()][i])}`;
+  const w = C.words || {};
+  hi.textContent = `${cap(w.object || "cell")} ${C.cell_id[i]} · ${val} · ${C.positive[i] ? (w.positive || "positive") : (w.negative || "negative")}${C.override[i] !== null ? " (checked by you)" : ""}`;
   hi.hidden = false;
 });
 canvas.addEventListener("pointerup", (ev) => {
@@ -411,19 +502,27 @@ function renderStats() {
     if (C.positive[i]) pos++;
     if (C.override[i] !== null) { checked++; if (C.override[i] !== C.base[i]) fixed++; }
   }
-  $("statPct").textContent = n ? `${fmt(100 * pos / n, 1)}%` : "–";
-  $("statPos").textContent = fmt(pos);
-  $("statN").textContent = fmt(n);
-  const area = C.summary.tissue_area_mm2;
-  $("statDens").textContent = area ? fmt(pos / area) : "–";
+  const area = C.summary.tissue_area_mm2, w = C.words || {};
+  const stats = C.tool === "organoids"
+    ? [[fmt(pos), "organoids counted"],
+       [area ? fmt(pos / area, 1) : "–", area ? "per mm² of well" : "per mm² (choose the plate)"],
+       [C.summary.well_visible_fraction ? fmt(pos / C.summary.well_visible_fraction) : "–", "estimated per whole well"],
+       [fmt(n), "objects detected"]]
+    : [[n ? `${fmt(100 * pos / n, 1)}%` : "–", "positive"], [fmt(pos), "positive cells"], [fmt(n), "cells"],
+       [area ? fmt(pos / area) : "–", "positive / mm²"]];
+  stats.forEach(([v, l], k) => { $(`stat${k + 1}`).textContent = v; $(`stat${k + 1}l`).textContent = l; });
+  const obj = w.object || "cell";
   $("statFix").textContent = checked
-    ? `You checked ${checked} cell${checked > 1 ? "s" : ""} on this image${fixed ? ` and changed ${fixed}` : ""}.` : "";
+    ? `You checked ${checked} ${obj}${checked > 1 ? "s" : ""} on this image${fixed ? ` and changed ${fixed}` : ""}.` : "";
 }
 
 // ---------- threshold / strictness slider -------------------------------------------------------
 const T = (v) => Math.sign(v) * Math.log10(1 + Math.abs(v));
 const Tinv = (t) => Math.sign(t) * (Math.pow(10, Math.abs(t)) - 1);
-const featureOf = () => (S.C.threshold ? S.C.threshold.feature : $("featureSel").value);
+const featureOf = () => (S.C.threshold ? S.C.threshold.feature : $("featureSel").value || S.C.auto.feature);
+const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+const featureLabel = (k) => ((S.C.features || []).find((f) => f.key === k) || { label: k }).label;
+const fmtFeature = (k, v) => (k === "diameter" ? `${fmt(Math.max(0, v))} ${S.C.diameter_unit || ""}`.trim() : fmt(Math.max(0, v)));
 let SL = null; // {mode, lo, hi, cutoff, feature}
 
 function quantile(arr, q) {
@@ -434,21 +533,24 @@ function setupSlider() {
   const C = S.C;
   if (C.source === "model") {
     SL = { mode: "model", lo: 0, hi: 1, cutoff: S.strictness };
-    $("sliderTitle").textContent = "Positive if the model is at least";
+    $("sliderTitle").textContent = C.tool === "organoids" ? "Count if the model is at least" : "Positive if the model is at least";
     $("featureRow").hidden = true;
     $("resetAuto").textContent = "Back to 50%";
-    $("sliderHint").textContent = "The learned model makes these calls. Move right to call fewer, surer cells positive.";
+    $("sliderHint").textContent = "The learned model makes these calls. Move right to accept fewer, surer ones.";
   } else {
     const feature = C.threshold ? C.threshold.feature : C.auto.feature;
+    $("featureSel").innerHTML = (C.features || []).map((f) => `<option value="${f.key}">${f.label}</option>`).join("");
     $("featureSel").value = feature;
     const vals = C[feature];
     const cutoff = C.threshold ? C.threshold.cutoff : C.auto.cutoff;
     SL = { mode: "threshold", feature, lo: T(quantile(vals, 0.005)), hi: T(quantile(vals, 0.999)), cutoff };
-    SL.lo = Math.min(SL.lo, T(cutoff)); SL.hi = Math.max(SL.hi, T(cutoff));
-    $("sliderTitle").textContent = "Positive if brighter than";
+    // a "count everything" cutoff of 0 sits at the left end; the track itself starts at the smallest real value
+    if (cutoff > 0) SL.lo = Math.min(SL.lo, T(cutoff));
+    SL.hi = Math.max(SL.hi, T(cutoff));
+    $("sliderTitle").textContent = (C.words || {}).slider || "Positive if brighter than";
     $("featureRow").hidden = false;
     $("resetAuto").textContent = "Back to automatic";
-    $("sliderHint").textContent = C.threshold ? "You set this threshold." : "Suggested automatically from the signal-free cells. Drag to adjust.";
+    $("sliderHint").textContent = C.threshold ? "You set this threshold." : ((C.words || {}).auto || "");
   }
   syncSliderInput(); drawHist();
 }
@@ -462,10 +564,11 @@ function sliderCut(pos) {
 }
 function syncSliderInput() {
   $("slider").value = sliderPos(SL.cutoff);
-  const show = (v) => (SL.mode === "model" ? `${Math.round(v * 100)}% sure` : fmt(Math.max(0, v)));
+  const show = (v) => (SL.mode === "model" ? `${Math.round(v * 100)}% sure` : fmtFeature(SL.feature, v));
   $("sliderVal").textContent = show(SL.cutoff);
-  $("sliderLo").textContent = SL.mode === "model" ? "0%" : "dim";
-  $("sliderHi").textContent = SL.mode === "model" ? "100%" : "bright";
+  const ends = SL.mode === "model" ? ["0%", "100%"] : SL.feature === "diameter" ? ["small", "large"]
+    : SL.feature === "rim_depth_gray" ? ["faint rim", "dark rim"] : ["dim", "bright"];
+  $("sliderLo").textContent = ends[0]; $("sliderHi").textContent = ends[1];
 }
 function applyCutoff() {
   const C = S.C, n = C.positive.length;
@@ -625,19 +728,20 @@ function startReview() {
 }
 function stopReview() {
   if (!R.on) return;
-  R.on = false; $("reviewBar").hidden = true; $("reviewBtn").textContent = "Check cells one by one";
+  R.on = false; $("reviewBar").hidden = true; $("reviewBtn").textContent = "Check one by one";
   render();
 }
 function showReviewCell() {
-  if (R.pos >= R.queue.length) { stopReview(); toast("All candidate cells checked on this image."); return; }
+  if (R.pos >= R.queue.length) { stopReview(); toast("All candidates checked on this image."); return; }
   const i = R.queue[R.pos], C = S.C;
   const w = canvas.clientWidth, h = canvas.clientHeight;
   S.view.ox = w / 2 - C.x[i] * S.view.scale;
   S.view.oy = h / 2 - C.y[i] * S.view.scale;
   const who = C.override[i] !== null ? "you" : C.source === "model" ? "learned model" : "threshold";
-  const val = SL.mode === "model" ? `model ${(100 * C.score[i]).toFixed(0)}% sure` : `value ${fmt(Math.max(0, C[SL.feature][i]))} (cutoff ${fmt(SL.cutoff)})`;
-  $("rbCount").textContent = `Cell ${R.pos + 1} of ${R.queue.length}`;
-  $("rbState").textContent = `now ${C.positive[i] ? "positive" : "negative"} by ${who} · ${val}`;
+  const val = SL.mode === "model" ? `model ${(100 * C.score[i]).toFixed(0)}% sure` : `${featureLabel(SL.feature)} ${fmtFeature(SL.feature, C[SL.feature][i])} (cutoff ${fmtFeature(SL.feature, SL.cutoff)})`;
+  $("rbCount").textContent = `${cap((C.words || {}).object || "cell")} ${R.pos + 1} of ${R.queue.length}`;
+  const wd = C.words || {};
+  $("rbState").textContent = `now ${C.positive[i] ? (wd.positive || "positive") : (wd.negative || "negative")} by ${who} · ${val}`;
   render();
 }
 function decide(val) {
@@ -689,7 +793,8 @@ document.addEventListener("keydown", (e) => {
     if (act) { e.preventDefault(); act(); return; }
   }
   if (typing) return;
-  if (k === "d") toggleLayer("dapi"); else if (k === "m") toggleLayer("marker");
+  const fluo = !(S.C && S.C.mode === "gray");
+  if (k === "d" && fluo) toggleLayer("dapi"); else if (k === "m" && fluo) toggleLayer("marker");
   else if (k === "o") toggleLayer("outlines"); else if (k === "z") undo(); else if (k === "f") fitView();
 });
 $("fileInput").addEventListener("change", (e) => { upload([...e.target.files]); e.target.value = ""; });
@@ -702,5 +807,6 @@ $("reanalyze").addEventListener("click", async () => {
 });
 
 (async () => {
+  renderTool();
   try { await loadChannels(); await refreshState(); } catch (e) { toast(e.message, true); }
 })();

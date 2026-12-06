@@ -124,3 +124,36 @@ def test_user_threshold_and_clear(workspace):
     add_correction(out, cid, "clear")
     row = final_calls(out).set_index("cell_id").loc[cid]
     assert not row["positive"] and not row["corrected"]
+
+
+def test_organoid_model_learns_reviewers_size_rule(tmp_path):
+    """Reviewer rejects every object under 120 µm; the model should apply that to a new well."""
+    import cv2
+    from ifseg.organoids.pipeline import OrganoidSettings, analyze_organoids
+    from organoid_synth import WELL_DIAMETER_MM, make_scene, render
+    ws = tmp_path / "org"
+    (ws / "results").mkdir(parents=True)
+    s = OrganoidSettings(plate="custom", well_diameter_mm=WELL_DIAMETER_MM)
+    outs = []
+    for seed in (5, 6):
+        img = render(make_scene(seed=seed, n=60), 600, seed=seed)
+        p = tmp_path / f"w{seed}.png"
+        cv2.imwrite(str(p), img)
+        outs.append(analyze_organoids(p, s, ws / "results"))
+    a, b = outs
+    cells_a = pd.read_parquet(a / "cells.parquet")
+    for cid, d in zip(cells_a.cell_id, cells_a.diameter):
+        if d < 120:
+            add_correction(a, int(cid), "set_negative")
+    write_review(a, approved=True)
+    info = train(ws, "organoids")
+    assert info["n_corrected"] == int((cells_a.diameter < 120).sum()) > 5
+    model = active_model(ws, "organoids")
+    assert model is not None
+    calls_b = final_calls(b, model)
+    truth = calls_b["diameter"] >= 120
+    wrong = calls_b.loc[calls_b["positive"] != truth, "diameter"]
+    assert (calls_b["positive"] == truth).mean() >= 0.85
+    # with one reviewed well the learned cutoff can only land between the nearest examples,
+    # so any disagreement must sit close to the reviewer's 120 µm line
+    assert ((wrong - 120).abs() < 25).all(), wrong.tolist()

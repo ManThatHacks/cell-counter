@@ -29,6 +29,13 @@ body { margin: 0; background: var(--bg); height: 100vh; display: flex; flex-dire
 header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
 header h1 { font-size: 17px; margin: 0; font-weight: 650; }
 .spacer { flex: 1; }
+.tools { display: flex; gap: 4px; background: var(--bg); padding: 3px; border-radius: 9px; border: 1px solid var(--line); }
+.tool { border: 0; background: transparent; color: var(--muted); font: inherit; font-weight: 600; padding: 6px 12px; border-radius: 7px; cursor: pointer; }
+.tool small { font-weight: 400; margin-left: 4px; }
+.tool.on { background: var(--panel); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+.gpu { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12.5px; }
+.gpu select { margin: 0; width: auto; padding: 5px 6px; }
+input[type=number] { display: block; width: 100%; margin-top: 4px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; }
 .badge { font-size: 12px; padding: 3px 10px; border-radius: 99px; background: color-mix(in srgb, var(--ok) 15%, transparent); color: var(--ok); font-weight: 600; }
 main { flex: 1; display: flex; min-height: 0; }
 aside { width: 270px; background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; overflow-y: auto; }

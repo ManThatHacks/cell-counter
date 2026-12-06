@@ -315,13 +315,18 @@ def segment(gray: np.ndarray, roi: str = "auto", well_diameter_mm: float | None 
                    n_candidates=info["n_candidates"], n_after_nms=info["n_after_nms"], n_organoids=n,
                    roi_area_px2=roi_px, total_area_px2=total_area,
                    pct_well_covered=round(100 * total_area / max(roi_px, 1), 2), um_per_px=um_per_px)
+    # density is per mm2 of WELL: the part of the well disc inside the photo, not the analysed region
+    # (which leaves out a thin rim along the wall), so a fully visible well counts its full area
+    area_px = roi_px
     if well is not None:
         summary["well"] = dict(cx=round(well["cx"], 1), cy=round(well["cy"], 1), r_floor_px=round(well["r"], 1),
                                r_wall_px=round(well["r_wall"], 1), used_as_roi=info["roi_mode"] == "well")
         full = np.pi * well["r"] ** 2
-        summary["well_visible_fraction"] = round(min(1.0, roi_px / full), 3)
+        area_px = int(well_mask((H, W), well, margin_frac=0.0).sum())
+        summary["well_area_in_photo_px2"] = area_px
+        summary["well_visible_fraction"] = round(min(1.0, area_px / full), 3)
     if um_per_px:
-        area_mm2 = roi_px * (um_per_px / 1000) ** 2
+        area_mm2 = area_px * (um_per_px / 1000) ** 2
         summary["analysed_area_mm2"] = round(area_mm2, 4)
         summary["organoids_per_mm2"] = round(n / area_mm2, 2) if area_mm2 else None
         summary["total_area_um2"] = round(total_area * um_per_px ** 2, 1)

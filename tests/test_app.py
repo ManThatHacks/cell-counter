@@ -109,10 +109,70 @@ def test_full_flow(client):
 def test_bad_upload_rejected(client):
     c, _, _ = client
     r = c.post("/api/upload", files=[("files", ("notes.txt", b"hi", "text/plain"))])
-    assert r.status_code == 400 and "not a TIFF" in r.json()["detail"]
+    assert r.status_code == 400 and "not a multichannel TIFF" in r.json()["detail"]
 
 
 def test_learn_without_reviews_explains(client):
     c, _, _ = client
     r = c.post("/api/learn")
     assert r.status_code == 400 and "Done reviewing" in r.json()["detail"]
+
+
+# ---------------------------------------------------------------- organoid tool
+def test_organoid_flow(client):
+    import cv2
+    from organoid_synth import WELL_DIAMETER_MM, make_scene, render
+    c, _, tmp = client
+    scene = make_scene(seed=3, n=25)
+    img = render(scene, 450, seed=3)                          # low-resolution photo: gets rescaled
+    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 95])
+    r = c.post("/api/upload?ws=organoids", files=[("files", ("well A1.jpg", buf.tobytes(), "image/jpeg"))])
+    assert r.json()["saved"] == ["well A1"]
+    st = c.put("/api/settings?ws=organoids", json={"plate": "custom", "well_diameter_mm": WELL_DIAMETER_MM,
+                                                   "roi": "auto"}).json()
+    assert st["tool"] == "organoids" and st["settings"]["well_diameter_mm"] == WELL_DIAMETER_MM
+    c.post("/api/analyze?ws=organoids", json={})
+    for _ in range(600):
+        st = c.get("/api/state?ws=organoids").json()
+        if st["images"][0]["status"] in ("ready", "failed"):
+            break
+        time.sleep(0.1)
+    assert st["images"][0]["status"] == "ready", st
+    sm = st["images"][0]["summary"]
+    assert sm["n_positive"] == 25
+    true_density = 25 / (np.pi * (WELL_DIAMETER_MM / 2) ** 2)
+    assert sm["positive_per_mm2"] == pytest.approx(true_density, rel=0.06)
+    assert sm["per_whole_well"] == pytest.approx(25, abs=1.5)
+
+    cells = c.get("/api/images/well A1/cells?ws=organoids").json()
+    assert cells["mode"] == "gray" and cells["diameter_unit"] == "µm"
+    assert [f["key"] for f in cells["features"]] == ["diameter", "rim_depth_gray"]
+    assert len(cells["diameter"]) == 25
+    # grey tile, and outlines line up with the photo's own pixels
+    from io import BytesIO
+    from PIL import Image
+    t0 = np.asarray(Image.open(BytesIO(c.get("/api/images/well A1/tile/0/0/0.png?ws=organoids").content)))
+    assert (t0[..., 0] == t0[..., 1]).all() and (t0[..., 1] == t0[..., 2]).all()
+    assert cells["shape"] == list(img.shape)
+
+    # size slider drops the small ones; a click rejects one more
+    d = np.array(cells["diameter"])
+    cut = float(np.median(d))
+    sm = c.post("/api/images/well A1/threshold?ws=organoids", json={"feature": "diameter", "cutoff": cut}).json()["summary"]
+    assert sm["n_positive"] == int((d >= cut).sum())
+    big = int(np.array(cells["cell_id"])[d >= cut][0])
+    sm = c.post("/api/images/well A1/flip?ws=organoids", json={"cell_id": big, "positive": False}).json()["summary"]
+    assert sm["n_positive"] == int((d >= cut).sum()) - 1
+
+    csv = c.get("/api/export.csv?ws=organoids").text.splitlines()
+    assert csv[0].startswith("image,organoids_counted,objects_detected,organoids_per_mm2_of_well")
+    assert c.get("/api/images/well A1/cells.csv?ws=organoids").status_code == 200
+
+    # the two tools keep separate image lists
+    assert c.get("/api/state?ws=cells").json()["images"] == []
+
+
+def test_organoid_upload_rejects_wrong_type(client):
+    c, _, _ = client
+    r = c.post("/api/upload?ws=organoids", files=[("files", ("notes.txt", b"hi", "text/plain"))])
+    assert r.status_code == 400 and "JPG, PNG, TIFF or BMP" in r.json()["detail"]

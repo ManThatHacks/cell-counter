@@ -25,17 +25,40 @@ from .review import final_calls, read_review
 INTENSITY = ["mean", "median", "p90", "p99"]
 CORRECTION_WEIGHT = 5.0
 MIN_PER_CLASS = 20
+MIN_PER_CLASS_ORGANOIDS = 5     # a well holds tens of organoids, not thousands of cells
 
 
 def model_key(results_dir: str | Path) -> str:
-    """Models are kept per marker and compartment, e.g. 'Ki67-nucleus'."""
+    """Models are kept per marker and compartment, e.g. 'Ki67-nucleus'; organoids share one."""
     results_dir = Path(results_dir)
     s = yaml.safe_load((results_dir / "settings.yaml").read_text())
+    if s.get("kind") == "organoid":
+        return "organoids"
     return f"{s['marker_channel']}-{s['compartment']}"
+
+
+def organoid_features(objs: pd.DataFrame) -> pd.DataFrame:
+    """Shape and rim measures that tell a real organoid from a speck or a smudge.
+
+    Size is taken relative to the photo's median organoid, so it does not depend on
+    the photo's resolution or calibration.
+    """
+    f = pd.DataFrame(index=objs.index)
+    d = objs["eq_diameter_px"].astype(float)
+    f["log_rel_size"] = np.log(d / max(float(np.nanmedian(d)), 1e-6))
+    for c in ("circularity", "solidity", "aspect_ratio", "rim_depth_gray", "rim_coverage"):
+        f[c] = objs[c].astype(float) if c in objs else 0.0
+    f["rim_rel"] = f["rim_depth_gray"] / max(float(np.nanmedian(f["rim_depth_gray"])), 1e-6)
+    # real size when the plate is known (a reviewer's rule is often "smaller than X µm");
+    # left blank for uncalibrated photos, which the model handles natively
+    f["log_diam_um"] = np.log(objs["eq_diameter_um"].astype(float)) if "eq_diameter_um" in objs else np.nan
+    return f.astype(float)
 
 
 def image_features(cells: pd.DataFrame) -> pd.DataFrame:
     """Exposure-independent features for every cell of one image."""
+    if "rim_depth_gray" in cells and "mean" not in cells:
+        return organoid_features(cells)
     f = pd.DataFrame(index=cells.index)
     mode, width, _ = negative_peak(cells["mean"].to_numpy(dtype=float))
     width = width or 1.0
@@ -145,9 +168,10 @@ def train(workspace: str | Path, key: str) -> dict:
         raise ValueError("Review at least one image and press 'Done reviewing' before learning.")
     sets = _training_set(dirs)
     y = np.concatenate([s["y"] for s in sets])
-    if min(y.sum(), len(y) - y.sum()) < MIN_PER_CLASS:
-        raise ValueError(f"Need at least {MIN_PER_CLASS} positive and {MIN_PER_CLASS} negative cells in the "
-                         "reviewed images before learning.")
+    need = MIN_PER_CLASS_ORGANOIDS if key == "organoids" else MIN_PER_CLASS
+    if min(y.sum(), len(y) - y.sum()) < need:
+        what = ("counted and {n} rejected objects" if key == "organoids" else "positive and {n} negative cells")
+        raise ValueError(f"Need at least {need} " + what.format(n=need) + " in the reviewed images before learning.")
     scorecard = _evaluate(sets)
     est = _fit(sets)
     out = models_dir(workspace, key)

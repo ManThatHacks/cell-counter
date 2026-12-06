@@ -9,17 +9,25 @@
 <body>
 <header>
   <h1>Cell Counter</h1>
+  <nav class="tools" role="tablist">
+    <button class="tool" data-tool="cells" role="tab">Cells <small>fluorescence</small></button>
+    <button class="tool" data-tool="organoids" role="tab">Organoids <small>brightfield</small></button>
+  </nav>
   <span id="modelBadge" class="badge" hidden></span>
   <div class="spacer"></div>
-  <a class="btn ghost" href="/api/export.csv" id="exportAll">Download results (CSV)</a>
+  <label id="gpuRow" class="gpu" title="Use the graphics card for cell outlines (much faster). Organoid counting always runs on the processor.">
+    <span>Processor</span>
+    <select id="gpuSel"><option value="gpu">GPU (graphics card)</option><option value="cpu">CPU only</option></select>
+  </label>
+  <a class="btn ghost" href="#" id="exportAll">Download results (CSV)</a>
 </header>
 
 <main>
   <aside id="left">
     <section>
       <label class="btn primary block" for="fileInput">+ Add images</label>
-      <input id="fileInput" type="file" accept=".tif,.tiff" multiple hidden>
-      <p class="hint">Multichannel TIFF files with a nuclear stain (DAPI/Hoechst) and one marker.</p>
+      <input id="fileInput" type="file" multiple hidden>
+      <p class="hint" id="addHint"></p>
     </section>
 
     <section id="settingsBox">
@@ -33,6 +41,23 @@
           <option value="membrane">the cell membrane</option>
         </select>
       </label>
+    </section>
+
+    <section id="plateBox" hidden>
+      <h2>Plate</h2>
+      <label>Plate type <select id="plateSel"></select></label>
+      <label id="customRow" hidden>Well diameter (mm) <input id="wellMm" type="number" min="0.5" max="60" step="0.1"></label>
+      <p class="hint" id="plateHint">Sets the scale, so sizes come out in µm and counts per mm² of well. Values are typical well-floor diameters; check your plate's datasheet.</p>
+      <label>Region analysed
+        <select id="roiSel">
+          <option value="auto">automatic</option>
+          <option value="well">inside the well only</option>
+          <option value="field">the whole lit area</option>
+        </select>
+      </label>
+    </section>
+
+    <section>
       <button id="reanalyze" class="btn block" hidden>Re-analyze with these settings</button>
     </section>
 
@@ -47,11 +72,11 @@
     <canvas id="viewer"></canvas>
     <div id="viewerEmpty">Add images on the left to get started.</div>
     <div id="toolbar" hidden>
-      <button class="tbtn on" data-layer="dapi" title="Nuclear stain (D)">Nuclei</button>
-      <button class="tbtn on" data-layer="marker" title="Marker (M)">Marker</button>
+      <button class="tbtn on fluo" data-layer="dapi" title="Nuclear stain (D)">Nuclei</button>
+      <button class="tbtn on fluo" data-layer="marker" title="Marker (M)">Marker</button>
       <button class="tbtn on" data-layer="outlines" title="Outlines (O)">Outlines</button>
       <span class="sep"></span>
-      <label class="tlabel" title="Display only: does not change the analysis">Marker brightness
+      <label class="tlabel" title="Display only: does not change the analysis"><span id="gainLabel">Marker brightness</span>
         <input id="gainMarker" type="range" min="0" max="3" step="0.05" value="0"></label>
       <span id="gainVal" class="tlabel">1×</span>
       <span class="sep"></span>
@@ -62,18 +87,18 @@
     <div id="reviewBar" hidden>
       <div class="rb-top"><b id="rbCount"></b><span id="rbState"></span></div>
       <div class="rb-keys">
-        <button class="rbtn pos" id="rbYes"><kbd>Y</kbd> Positive</button>
-        <button class="rbtn neg" id="rbNo"><kbd>N</kbd> Negative</button>
+        <button class="rbtn pos" id="rbYes"><kbd>Y</kbd> <span class="w-positive">Positive</span></button>
+        <button class="rbtn neg" id="rbNo"><kbd>N</kbd> <span class="w-negative">Negative</span></button>
         <button class="rbtn" id="rbBack"><kbd>←</kbd> Back</button>
         <button class="rbtn" id="rbSkip"><kbd>→</kbd> Skip</button>
         <button class="rbtn" id="rbStop"><kbd>Esc</kbd> Stop</button>
       </div>
     </div>
     <div id="legend" hidden>
-      <span><i class="sw pos"></i>positive</span>
-      <span><i class="sw neg"></i>negative</span>
+      <span><i class="sw pos"></i><span class="w-positive">positive</span></span>
+      <span><i class="sw neg"></i><span class="w-negative">negative</span></span>
       <span><i class="sw fix"></i>changed by you</span>
-      <span class="muted">Click a cell to switch it.</span>
+      <span class="muted">Click <span class="w-a-object">a cell</span> to switch it.</span>
     </div>
   </section>
 
@@ -81,23 +106,17 @@
     <section>
       <h2 id="imgTitle"></h2>
       <div class="stats">
-        <div><b id="statPct">–</b><span>positive</span></div>
-        <div><b id="statPos">–</b><span>positive cells</span></div>
-        <div><b id="statN">–</b><span>cells</span></div>
-        <div><b id="statDens">–</b><span>positive / mm²</span></div>
+        <div><b id="stat1">–</b><span id="stat1l"></span></div>
+        <div><b id="stat2">–</b><span id="stat2l"></span></div>
+        <div><b id="stat3">–</b><span id="stat3l"></span></div>
+        <div><b id="stat4">–</b><span id="stat4l"></span></div>
       </div>
       <p id="statFix" class="hint"></p>
     </section>
 
     <section id="thresholdBox">
-      <h2 id="sliderTitle">Positive if brighter than</h2>
-      <div id="featureRow">
-        <select id="featureSel">
-          <option value="mean">average brightness of the cell</option>
-          <option value="p90">brightest spots in the cell</option>
-          <option value="contrast_p90">how much the cell stands out from its surroundings</option>
-        </select>
-      </div>
+      <h2 id="sliderTitle"></h2>
+      <div id="featureRow"><select id="featureSel"></select></div>
       <canvas id="hist" width="300" height="110"></canvas>
       <input id="slider" type="range" min="0" max="1000" step="1">
       <div class="sliderLabels"><span id="sliderLo"></span><span id="sliderVal"></span><span id="sliderHi"></span></div>
@@ -106,9 +125,9 @@
     </section>
 
     <section>
-      <button id="reviewBtn" class="btn primary block">Check cells one by one</button>
-      <label class="check"><input type="checkbox" id="reviewSkipDone" checked> Skip cells already checked</label>
-      <p class="hint">Jumps from cell to cell, least certain first. Press <b>Y</b> if positive, <b>N</b> if negative, <b>→</b> to skip.</p>
+      <button id="reviewBtn" class="btn primary block">Check one by one</button>
+      <label class="check"><input type="checkbox" id="reviewSkipDone" checked> Skip ones already checked</label>
+      <p class="hint">Jumps from one to the next, least certain first. Press <b>Y</b> for <span class="w-positive">positive</span>, <b>N</b> for <span class="w-negative">negative</span>, <b>→</b> to skip.</p>
     </section>
 
     <section>
@@ -125,7 +144,7 @@
     </section>
 
     <section>
-      <a id="exportCells" class="btn ghost block" href="#">Download this image's cells (CSV)</a>
+      <a id="exportCells" class="btn ghost block" href="#">Download this image's table (CSV)</a>
     </section>
   </aside>
 </main>
