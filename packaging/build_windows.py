@@ -90,6 +90,12 @@ def main() -> None:
     subprocess.run(["uv", "pip", "install", "--python", str(py), "--break-system-packages", "--no-cache",
                     "--compile-bytecode", "-c", os.path.relpath(cons, ROOT), "."], check=True, env=env, cwd=ROOT)
 
+    # C++ headers/CMake files are only for compiling extensions: thousands of files and the
+    # longest paths in the zip (Windows' built-in unzip fails past 260 characters)
+    sp = py_dir / "Lib" / "site-packages"
+    for d in (sp / "torch" / "include", sp / "torch" / "share"):
+        shutil.rmtree(d, ignore_errors=True)
+
     print("3/5 adding the Cellpose-SAM model", flush=True)
     shutil.copy2(MODEL, rt / "models" / "cpsam")
 
