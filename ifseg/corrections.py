@@ -36,10 +36,12 @@ def add_correction(results_dir: str | Path, cell_id: int, action: str, user: str
     return entry
 
 
-def apply_corrections(results_dir: str | Path) -> pd.DataFrame:
+def apply_corrections(results_dir: str | Path, keep_removed: bool = False) -> pd.DataFrame:
     """Engine calls with corrections on top (latest entry per cell wins).
 
-    Adds `corrected` (bool) and `engine_positive` columns; removed cells are dropped.
+    Adds `corrected` (bool) and `engine_positive` columns. Removed (erased) cells are dropped,
+    or with keep_removed kept as corrected negatives with `removed` = True (learning uses them).
+    Objects the user drew (`drawn`) count as corrected positives unless a later click says no.
     Corrections made against older outlines are ignored here; run `remap_corrections`
     first after a rerun.
     """
@@ -47,6 +49,11 @@ def apply_corrections(results_dir: str | Path) -> pd.DataFrame:
     cells = pd.read_parquet(results_dir / "cells.parquet").set_index("cell_id")
     cells["engine_positive"] = cells["positive"]
     cells["corrected"] = False
+    cells["removed"] = False
+    if "drawn" in cells:
+        drawn = cells["drawn"].fillna(False).astype(bool)
+        cells.loc[drawn, "positive"] = True
+        cells.loc[drawn, "corrected"] = True
     current = labels_hash(tifffile.imread(results_dir / "labels.tif"))
     latest: dict[int, str] = {}
     for c in read_corrections(results_dir):
@@ -57,7 +64,11 @@ def apply_corrections(results_dir: str | Path) -> pd.DataFrame:
         if cid in cells.index and a in ("set_positive", "set_negative"):
             cells.loc[cid, "positive"] = a == "set_positive"
             cells.loc[cid, "corrected"] = True
-    cells = cells.drop(index=[c for c in removed if c in cells.index])
+    removed = [c for c in removed if c in cells.index]
+    if keep_removed:
+        cells.loc[removed, ["positive", "corrected", "removed"]] = [False, True, True]
+    else:
+        cells = cells.drop(index=removed)
     return cells.reset_index()
 
 

@@ -17,7 +17,11 @@ import tifffile
 import yaml
 from pydantic import BaseModel
 
+import shutil
+
 from .. import __version__
+from ..corrections import read_corrections, remap_corrections
+from .edit import finish_rows, read_edits, replay, smoothed, update_rows
 from .quant import segment
 
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp")
@@ -77,21 +81,36 @@ def analyze_organoids(image_path: str | Path, s: OrganoidSettings, out_root: str
     out = Path(out_root) / image_path.stem
     out.mkdir(parents=True, exist_ok=True)
 
-    n = len(table)
-    cells = (table.rename(columns={"id": "cell_id"}) if n else
-             table.reindex(columns=["cell_id", "centroid_x", "centroid_y", "area_px2", "eq_diameter_px",
-                                    "circularity", "solidity", "aspect_ratio", "rim_depth_gray", "rim_coverage"]))
-    cells["x_um"] = cells["centroid_x"] * unit
-    cells["y_um"] = cells["centroid_y"] * unit
-    cells["area_um2"] = cells["area_px2"] * unit ** 2
-    cells["diameter"] = cells["eq_diameter_px"] * unit       # µm when calibrated, else pixels
-    cells["positive"] = True                                  # every detected organoid counts until reviewed
-    cells["score"] = 1.0
+    cells = finish_rows(table, unit) if len(table) else finish_rows(
+        table.reindex(columns=["id", "centroid_x", "centroid_y", "area_px2", "eq_diameter_px", "circularity",
+                               "solidity", "aspect_ratio", "rim_depth_gray", "rim_coverage"]), unit)
+    cells["drawn"] = False
+
+    # outlines the user drew or fixed are replayed onto the new detection
+    edits = read_edits(out)
+    lost_edits = 0
+    if edits:
+        lab, drawn, removed, lost_edits = replay(lab.astype(np.int32), edits)
+        cells = update_rows(cells, lab, smoothed(g), drawn, removed - drawn, um)
+    n = len(cells)
+
+    # clicks made on the old outlines move to the object that overlaps them now
+    lost_clicks = 0
+    if (out / "labels.tif").exists() and (out / "corrections.jsonl").exists():
+        remapped = remap_corrections(tifffile.imread(out / "labels.tif"), lab.astype(np.int32), read_corrections(out))
+        (out / "corrections.jsonl").write_text("".join(json.dumps(c) + "\n" for c in remapped))
+        lost_clicks = sum(c.get("status") == "unmatched" for c in remapped)
+    shutil.rmtree(out / "_undo", ignore_errors=True)       # undo steps refer to the old outlines
+
     cells.to_parquet(out / "cells.parquet", index=False)
     tifffile.imwrite(out / "labels.tif", lab.astype(np.int32), compression="zlib")
     s.save(out / "settings.yaml")
 
     warnings = []
+    if lost_edits:
+        warnings.append(f"{lost_edits} of your drawn outline changes no longer fit the new detection and were skipped.")
+    if lost_clicks:
+        warnings.append(f"{lost_clicks} earlier clicks no longer match an organoid after re-analysis.")
     if not um:
         warnings.append("No well diameter set, so sizes are in pixels and there is no count per mm². "
                         "Choose the plate type to fix this.")

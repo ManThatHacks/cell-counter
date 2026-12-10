@@ -99,7 +99,7 @@ def _training_set(results_dirs: list[Path]) -> list[dict]:
     """One entry per approved image: features, labels, weights, engine calls."""
     sets = []
     for d in results_dirs:
-        cells = final_calls(d)  # threshold + corrections; never a model
+        cells = final_calls(d, keep_removed=True)  # threshold + corrections (erased = not an object); never a model
         engine = pd.read_parquet(d / "cells.parquet").set_index("cell_id")["positive"]
         cells = cells.set_index("cell_id")
         sets.append({

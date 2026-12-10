@@ -83,6 +83,14 @@
       <button class="tbtn" id="undoBtn" title="Undo last change (Z)">Undo</button>
       <button class="tbtn" id="fitBtn" title="Fit image (F)">Fit</button>
     </div>
+    <div id="editbar" hidden>
+      <button class="tbtn on" data-mode="switch" title="Click an organoid to switch it between counted and not counted (1)"><kbd>1</kbd>Click</button>
+      <button class="tbtn" data-mode="add" title="Trace around a missed organoid to add it (2)"><kbd>2</kbd>Draw</button>
+      <button class="tbtn" data-mode="redraw" title="Trace a better outline over an organoid (3)"><kbd>3</kbd>Redraw</button>
+      <button class="tbtn" data-mode="split" title="Draw a line across an organoid to split it in two (4)"><kbd>4</kbd>Split</button>
+      <button class="tbtn" data-mode="join" title="Draw a line touching organoids to join them into one (5)"><kbd>5</kbd>Join</button>
+      <button class="tbtn" data-mode="erase" title="Click an object to erase it: it stops counting and teaches the app what is not an organoid (6)"><kbd>6</kbd>Erase</button>
+    </div>
     <div id="hoverInfo" hidden></div>
     <div id="reviewBar" hidden>
       <div class="rb-top"><b id="rbCount"></b><span id="rbState"></span></div>
@@ -98,7 +106,7 @@
       <span><i class="sw pos"></i><span class="w-positive">positive</span></span>
       <span><i class="sw neg"></i><span class="w-negative">negative</span></span>
       <span><i class="sw fix"></i>changed by you</span>
-      <span class="muted">Click <span class="w-a-object">a cell</span> to switch it.</span>
+      <span class="muted" id="legendHint">Click <span class="w-a-object">a cell</span> to switch it.</span>
     </div>
   </section>
 

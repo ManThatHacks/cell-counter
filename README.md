@@ -12,6 +12,7 @@ Counts marker-positive cells in fluorescence tissue images and organoids in brig
 ## Learning from corrections
 
 1. Click an object to flip its call, or use **Check one by one**, which shows the least certain objects first (keys Y and N).
+   For organoids you can also draw by hand: **Draw** a missed one, **Redraw** a poor outline, **Split** two stuck together, **Join** pieces, or **Erase** debris (keys 1-6). Drawn outlines are replayed after re-analysis, and erased objects teach the model what is not an organoid.
 2. Mark the image reviewed and press **Learn from my reviews**. A gradient-boosting classifier trains on per-image-normalised features.
 3. The model replaces the threshold only if it agrees with you better on images it did not train on.
 

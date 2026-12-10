@@ -13,6 +13,7 @@ const S = {
   img: null,   // pixel data of the selected image
   C: null,     // cell table of the selected image
   undo: [],
+  mode: "switch",   // organoids: switch | add | redraw | split | join | erase
 };
 const COLORS = { pos: [255, 212, 0, 255], neg: [154, 163, 173, 200], fix: "#ff3db8" };
 
@@ -93,6 +94,7 @@ function renderTool() {
   const org = S.tool === "organoids";
   document.querySelectorAll(".tool").forEach((b) => b.classList.toggle("on", b.dataset.tool === S.tool));
   $("settingsBox").hidden = org; $("plateBox").hidden = !org;
+  $("editbar").hidden = !org || !S.img;
   $("addHint").textContent = org
     ? "Brightfield photos (JPG, PNG, TIFF or BMP), one well per photo. Any resolution."
     : "Multichannel TIFF files with a nuclear stain (DAPI/Hoechst) and one marker.";
@@ -118,11 +120,11 @@ function applyWords() {
 }
 function switchTool(tool) {
   if (tool === S.tool) return;
-  stopReview();
+  stopReview(); setMode("switch");
   S.tool = tool; S.sel = null; S.C = null; S.img = null; S.images = []; SL = null; channelList = [];
   try { localStorage.setItem("ifseg.tool", tool); } catch (_) {}
   tiles.clear();
-  $("right").hidden = true; $("toolbar").hidden = true; $("legend").hidden = true; $("hoverInfo").hidden = true;
+  $("right").hidden = true; $("toolbar").hidden = true; $("legend").hidden = true; $("hoverInfo").hidden = true; $("editbar").hidden = true;
   render(); renderTool(); renderList();
   loadChannels().then(refreshState).catch((e) => toast(e.message, true));
 }
@@ -208,8 +210,18 @@ async function upload(files) {
 }
 
 // ---------- selecting an image ----------------------------------------------------------------
+async function reloadImage() {
+  const name = S.sel, view = { ...S.view };
+  const C = await api(`/api/images/${encodeURIComponent(name)}/cells`);
+  if (S.sel !== name) return;
+  setupImage(C, true);
+  S.view = view;
+  const K = await loadContours(name);
+  if (S.sel === name && S.img) { S.img.contours = K; render(); }
+  updateListSummary(C.summary);
+}
 async function selectImage(name) {
-  S.sel = name; S.undo = []; stopReview();
+  S.sel = name; S.undo = []; stopReview(); stroke = null;
   renderList();
   try {
     const C = await api(`/api/images/${encodeURIComponent(name)}/cells`);
@@ -220,7 +232,7 @@ async function selectImage(name) {
   } catch (e) { toast(`Could not open ${name}: ${e.message}`, true); }
 }
 
-function setupImage(C) {
+function setupImage(C, keepView = false) {
   const [H, W] = C.shape;
   let maxId = 0; for (const id of C.cell_id) maxId = Math.max(maxId, id);
   const idx = new Int32Array(maxId + 1).fill(-1);
@@ -229,9 +241,9 @@ function setupImage(C) {
   C.base = C.base_positive.slice();
   S.C = C;
   S.img = { W, H, idx, levels: C.levels, tile: C.tile, contours: null };
-  tiles.clear(); tileVersion++;
-  fitView();
+  if (!keepView) { tiles.clear(); tileVersion++; fitView(); }
   $("viewerEmpty").hidden = true; $("toolbar").hidden = false; $("legend").hidden = false; $("right").hidden = false;
+  $("editbar").hidden = S.tool !== "organoids";
   $("imgTitle").textContent = C.name;
   $("exportCells").href = withTool(`/api/images/${encodeURIComponent(C.name)}/cells.csv`);
   applyDisplay();
@@ -348,11 +360,24 @@ function renderNow() {
     ctx.fillStyle = COLORS.fix;
     const r = Math.max(2.5 / scale, 1.5);
     S.C.override.forEach((o, i) => {
-      if (o === null || o === S.C.base[i]) return;
+      if (o === null || (o === S.C.base[i] && !(S.C.drawn && S.C.drawn[i]))) return;
       ctx.beginPath(); ctx.arc(S.C.x[i], S.C.y[i], r, 0, 2 * Math.PI); ctx.fill();
     });
   }
   if (R.on) drawReviewRing();
+  if (stroke) drawStroke();
+}
+function drawStroke() {
+  const { scale } = S.view, p = stroke.pts;
+  if (p.length < 2) return;
+  const closed = stroke.op === "add" || stroke.op === "redraw";
+  const path = new Path2D();
+  path.moveTo(p[0][0], p[0][1]);
+  for (let k = 1; k < p.length; k++) path.lineTo(p[k][0], p[k][1]);
+  if (closed) { path.closePath(); ctx.fillStyle = "rgba(127,227,255,0.18)"; ctx.fill(path); }
+  ctx.setLineDash(closed ? [] : [6 / scale, 4 / scale]);
+  ctx.lineWidth = 2 / scale; ctx.strokeStyle = "#7fe3ff"; ctx.stroke(path);
+  ctx.setLineDash([]);
 }
 // zoomed out: outlines would be a blur, so positives show as yellow dots
 function drawPositiveDots() {
@@ -448,9 +473,25 @@ canvas.addEventListener("wheel", (ev) => {
   S.view.scale = ns;
   render();
 }, { passive: false });
-let drag = null;
-canvas.addEventListener("pointerdown", (ev) => { drag = { x: ev.clientX, y: ev.clientY, ox: S.view.ox, oy: S.view.oy, moved: false }; canvas.setPointerCapture(ev.pointerId); });
+let drag = null, stroke = null, spaceDown = false;
+const STROKE_MODES = ["add", "redraw", "split", "join"];
+canvas.addEventListener("contextmenu", (ev) => ev.preventDefault());
+canvas.addEventListener("pointerdown", (ev) => {
+  canvas.setPointerCapture(ev.pointerId);
+  if (S.img && STROKE_MODES.includes(S.mode) && ev.button === 0 && !spaceDown && !R.on) {
+    stroke = { op: S.mode, pts: [toImage(ev)], sx: ev.clientX, sy: ev.clientY };
+    $("hoverInfo").hidden = true;
+    return;
+  }
+  drag = { x: ev.clientX, y: ev.clientY, ox: S.view.ox, oy: S.view.oy, moved: false };
+});
 canvas.addEventListener("pointermove", (ev) => {
+  if (stroke) {
+    if (Math.hypot(ev.clientX - stroke.sx, ev.clientY - stroke.sy) >= 3) {
+      stroke.pts.push(toImage(ev)); stroke.sx = ev.clientX; stroke.sy = ev.clientY; render();
+    }
+    return;
+  }
   if (drag) {
     const dx = ev.clientX - drag.x, dy = ev.clientY - drag.y;
     if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
@@ -462,13 +503,18 @@ canvas.addEventListener("pointermove", (ev) => {
   const C = S.C;
   const val = C.source === "model" ? `model ${(100 * C.score[i]).toFixed(0)}% sure` : `${featureLabel(featureOf())} ${fmtFeature(featureOf(), C[featureOf()][i])}`;
   const w = C.words || {};
-  hi.textContent = `${cap(w.object || "cell")} ${C.cell_id[i]} · ${val} · ${C.positive[i] ? (w.positive || "positive") : (w.negative || "negative")}${C.override[i] !== null ? " (checked by you)" : ""}`;
+  hi.textContent = `${cap(w.object || "cell")} ${C.cell_id[i]} · ${val} · ${C.positive[i] ? (w.positive || "positive") : (w.negative || "negative")}${C.drawn && C.drawn[i] ? " (drawn by you)" : C.override[i] !== null ? " (checked by you)" : ""}`;
   hi.hidden = false;
 });
 canvas.addEventListener("pointerup", (ev) => {
-  const wasClick = drag && !drag.moved;
+  if (stroke) { const s = stroke; stroke = null; render(); sendStroke(s); return; }
+  const wasClick = drag && !drag.moved && ev.button === 0;
   drag = null; canvas.style.cursor = "";
-  if (wasClick) { const i = cellAt(ev); if (i >= 0) switchCell(i); }
+  if (!wasClick) return;
+  const i = cellAt(ev);
+  if (i < 0) return;
+  if (S.mode === "erase") sendEdit({ op: "erase", cell_id: S.C.cell_id[i] });
+  else if (S.mode === "switch" || R.on) switchCell(i);
 });
 canvas.addEventListener("pointerleave", () => ($("hoverInfo").hidden = true));
 
@@ -490,7 +536,46 @@ async function switchCell(i, toOverride) {
 function undo() {
   const u = S.undo.pop();
   if (!u) return toast("Nothing to undo.");
+  if (u.edit) {
+    post(`/api/images/${encodeURIComponent(S.C.name)}/edit/undo`, {})
+      .then(reloadImage).catch((e) => toast(`Could not undo: ${e.message}`, true));
+    return;
+  }
   switchCell(u.i, u.prev);
+}
+const MODE_HINTS = {
+  add: "Draw: trace all the way round a missed organoid, then let go.",
+  redraw: "Redraw: trace the correct outline over an organoid, then let go.",
+  split: "Split: draw a line across an organoid, from edge to edge.",
+  join: "Join: draw a line that touches every organoid to join.",
+  erase: "Erase: click an object to remove it from the count.",
+};
+let legendDefault = null;
+function setMode(mode) {
+  S.mode = mode; stroke = null;
+  document.querySelectorAll("#editbar .tbtn").forEach((b) => b.classList.toggle("on", b.dataset.mode === mode));
+  const lh = $("legendHint");
+  if (legendDefault === null) legendDefault = lh.innerHTML;
+  if (MODE_HINTS[mode]) { lh.textContent = MODE_HINTS[mode] + " Right-drag or hold Space to move the image."; lh.classList.add("mode"); }
+  else { lh.innerHTML = legendDefault; lh.classList.remove("mode"); applyWords(); }
+  canvas.style.cursor = mode === "erase" ? "not-allowed" : "";
+  render();
+}
+document.querySelectorAll("#editbar .tbtn").forEach((b) => b.addEventListener("click", () => { stopReview(); setMode(b.dataset.mode); }));
+function sendStroke(s) {
+  const pts = s.pts;
+  if (s.op === "add" || s.op === "redraw") {
+    if (pts.length < 3) return toast("Trace all the way round the organoid before letting go.");
+  } else if (pts.length < 2) return toast("Press, drag a line, then let go.");
+  sendEdit({ op: s.op, points: pts.map(([x, y]) => [+x.toFixed(1), +y.toFixed(1)]), width: Math.max(2, 3 / S.view.scale) });
+}
+async function sendEdit(body) {
+  if (!S.C) return;
+  try {
+    await post(`/api/images/${encodeURIComponent(S.C.name)}/edit`, body);
+    S.undo.push({ edit: true });
+    await reloadImage();
+  } catch (e) { toast(e.message, true); }
 }
 function updateListSummary(summary) {
   const im = S.images.find((x) => x.name === S.sel);
@@ -722,6 +807,7 @@ function buildQueue() {
 }
 function startReview() {
   if (!S.img || !S.img.contours) return toast("The image is still loading.");
+  if (S.mode !== "switch") setMode("switch");
   R.queue = buildQueue(); R.pos = 0; R.on = true;
   if (!R.queue.length) { R.on = false; return toast("No cells left to check on this image."); }
   $("reviewBar").hidden = false; $("reviewBtn").textContent = "Stop checking";
@@ -796,10 +882,15 @@ document.addEventListener("keydown", (e) => {
     if (act) { e.preventDefault(); act(); return; }
   }
   if (typing) return;
+  if (k === " " && STROKE_MODES.includes(S.mode)) { e.preventDefault(); spaceDown = true; return; }
+  if (k === "escape" && (stroke || S.mode !== "switch")) { if (stroke) { stroke = null; render(); } else setMode("switch"); return; }
+  const modes = ["switch", "add", "redraw", "split", "join", "erase"];
+  if (S.tool === "organoids" && /^[1-6]$/.test(k)) { setMode(modes[+k - 1]); return; }
   const fluo = !(S.C && S.C.mode === "gray");
   if (k === "d" && fluo) toggleLayer("dapi"); else if (k === "m" && fluo) toggleLayer("marker");
   else if (k === "o") toggleLayer("outlines"); else if (k === "z") undo(); else if (k === "f") fitView();
 });
+document.addEventListener("keyup", (e) => { if (e.key === " ") spaceDown = false; });
 $("fileInput").addEventListener("change", (e) => { upload([...e.target.files]); e.target.value = ""; });
 const wrap = $("viewerWrap");
 wrap.addEventListener("dragover", (e) => e.preventDefault());

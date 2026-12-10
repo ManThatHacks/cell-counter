@@ -30,6 +30,8 @@ from ..corrections import add_correction
 from ..io import ImageLoadError, load_image
 from ..learn import active_model, model_info, model_key, set_model_enabled, train
 from ..organoids.pipeline import IMAGE_SUFFIXES as ORGANOID_SUFFIXES
+from ..organoids.edit import OPS as EDIT_OPS
+from ..organoids.edit import EditError, edit_results, snapshot, undo_last
 from ..organoids.pipeline import PLATES, OrganoidSettings, analyze_organoids, read_gray
 from ..pipeline import IMAGE_SUFFIXES, analyze
 from ..review import final_calls, read_review, write_review
@@ -147,7 +149,7 @@ class OrganoidTool:
              "per_area": "organoids / mm² of well", "slider": "Count if larger than",
              "auto": "Every detected organoid is counted. Drag right to drop small specks."}
     export_cols = ["cell_id", "x_um", "y_um", "diameter", "area_um2", "circularity", "solidity", "aspect_ratio",
-                   "rim_depth_gray", "positive", "corrected", "source"]
+                   "rim_depth_gray", "positive", "corrected", "drawn", "source"]
 
 
 # ================================================================= workspace
@@ -590,6 +592,7 @@ def cells(name: str, ws: str = "cells"):
         "positive": c["positive"].tolist(),
         "base_positive": c["base_positive"].tolist(),
         "corrected": c["corrected"].tolist(),
+        "drawn": (c["drawn"].fillna(False).astype(bool) if "drawn" in c else pd.Series(False, index=c.index)).tolist(),
         "score": c["score"].round(4).tolist(),
         "features": [{"key": k, "label": lbl} for k, lbl in w.tool.features],
         "source": c["source"].iloc[0] if len(c) else "engine",
@@ -631,6 +634,51 @@ def flip(name: str, body: FlipIn, ws: str = "cells"):
     w = W(ws)
     action = "clear" if body.positive is None else ("set_positive" if body.positive else "set_negative")
     add_correction(w.results(name), body.cell_id, action, user="app")
+    return {"ok": True, "summary": w.summary(name)}
+
+
+class EditIn(BaseModel):
+    op: str                                   # add | redraw | split | join | erase
+    points: list[list[float]] | None = None   # image pixels: an outline (add, redraw) or a line (split, join)
+    width: float = 3.0                        # line thickness in image pixels (split, join)
+    cell_id: int | None = None                # erase
+
+
+def _drop_derived(w, name: str) -> None:
+    for f in ("contours.bin", "labels_rgb.png"):
+        (w.results(name) / f).unlink(missing_ok=True)
+
+
+@app.post("/api/images/{name}/edit")
+def edit(name: str, body: EditIn, ws: str = "cells"):
+    """Change outlines by hand (organoids). Erase hides an object and keeps it as a 'not an organoid' example."""
+    w = W(ws)
+    if w.tool.kind != "organoids":
+        raise HTTPException(400, "Drawing outlines is available for organoids for now.")
+    r = w.results(name)
+    if body.op == "erase":
+        if body.cell_id is None:
+            raise HTTPException(400, "Erase needs an object.")
+        snapshot(r)
+        add_correction(r, body.cell_id, "remove", user="app")
+    elif body.op in EDIT_OPS:
+        eng = json.loads((r / "summary.json").read_text())
+        try:
+            edit_results(r, read_gray(w.file_for(name)), body.model_dump(), eng.get("um_per_px"))
+        except EditError as e:
+            raise HTTPException(400, str(e)) from e
+    else:
+        raise HTTPException(400, f"Unknown edit '{body.op}'.")
+    _drop_derived(w, name)
+    return {"ok": True, "summary": w.summary(name)}
+
+
+@app.post("/api/images/{name}/edit/undo")
+def edit_undo(name: str, ws: str = "cells"):
+    w = W(ws)
+    if not undo_last(w.results(name)):
+        raise HTTPException(400, "Nothing to undo.")
+    _drop_derived(w, name)
     return {"ok": True, "summary": w.summary(name)}
 
 

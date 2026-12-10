@@ -51,10 +51,11 @@ def base_calls(cells: pd.DataFrame, review: dict, model=None, strictness: float 
     return out
 
 
-def final_calls(results_dir: str | Path, model=None, strictness: float = 0.5) -> pd.DataFrame:
+def final_calls(results_dir: str | Path, model=None, strictness: float = 0.5,
+                keep_removed: bool = False) -> pd.DataFrame:
     """Per-cell table with `positive` = the final answer and `corrected` flags."""
     results_dir = Path(results_dir)
-    cells = apply_corrections(results_dir).set_index("cell_id")
+    cells = apply_corrections(results_dir, keep_removed).set_index("cell_id")
     review = read_review(results_dir)
     base = base_calls(cells, review, model, strictness)
     corrected = cells["corrected"].astype(bool)
