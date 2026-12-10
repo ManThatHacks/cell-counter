@@ -354,7 +354,11 @@ function renderNow() {
   ctx.imageSmoothingQuality = "high";
   drawTiles(w, h);
   if (S.layers.outlines) {
-    if (S.img.contours && scale >= 0.6) drawVectorOutlines(w, h);
+    // outlines whenever objects are big enough on screen to show a shape; tiny ones become dots.
+    // Images with many thousands of cells wait until cells are larger: drawing 30 000 outlines
+    // at once takes seconds per frame.
+    const K = S.img.contours, minPx = K && K.n > 5000 ? 15 : 5;
+    if (K && K.size * scale >= minPx) drawVectorOutlines(w, h);
     else drawPositiveDots();
     // a dot on every cell the user changed
     ctx.fillStyle = COLORS.fix;
@@ -379,7 +383,7 @@ function drawStroke() {
   ctx.lineWidth = 2 / scale; ctx.strokeStyle = "#7fe3ff"; ctx.stroke(path);
   ctx.setLineDash([]);
 }
-// zoomed out: outlines would be a blur, so positives show as yellow dots
+// objects too small on screen for a visible outline: positives show as yellow dots
 function drawPositiveDots() {
   const { scale } = S.view, C = S.C;
   ctx.fillStyle = `rgb(${COLORS.pos.slice(0, 3).join(",")})`;
@@ -430,7 +434,9 @@ async function loadContours(name) {
     idx[k] = ids[k] < S.img.idx.length ? S.img.idx[ids[k]] : -1;
     if (idx[k] >= 0) byCell[idx[k]] = k;
   }
-  return { n, start, xy, minx, miny, maxx, maxy, idx, byCell };
+  const sizes = Array.from({ length: n }, (_, k) => Math.max(maxx[k] - minx[k], maxy[k] - miny[k])).sort((a, b) => a - b);
+  const size = n ? sizes[Math.floor(n / 2)] : 0;   // typical object size in image pixels
+  return { n, start, xy, minx, miny, maxx, maxy, idx, byCell, size };
 }
 
 function fitView() {
